@@ -130,3 +130,6 @@ LammaAppVulkan/
   来自 `llama.cpp` 源码树(`/home/mi/AndroidStudioProjects/Gemma/LLAMACPP/llama.cpp`)。
 - 库来自其 `build-android/bin/`(Vulkan 已编入)。
 - `app/src/main/cpp/CMakeLists.txt` 里的 `LLAMA_SRC` 指向该源码树;`jniLibs/` 存放预编译 `.so`。
+
+
+![alt text](Screenshot_2026-12-15-16-54-51-935_com.lamma.vulkan.jpg)
