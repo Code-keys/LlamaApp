@@ -1,59 +1,182 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
     android:fitsSystemWindows="true"
+    android:background="#F7F7F8"
     tools:context=".MainActivity">
-
-    <TextView
-        android:id="@+id/status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:padding="12dp"
-        android:textSize="13sp"
-        android:text="Pick a GGUF model to begin."
-        android:background="#F5F5F5" />
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="#DDDDDD" />
-
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/messages"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:paddingVertical="8dp"
-        android:clipToPadding="false"
-        android:scrollbars="vertical"
-        tools:listitem="@layout/item_message_assistant" />
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:padding="8dp">
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
-        <EditText
-            android:id="@+id/user_input"
-            android:layout_width="0dp"
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="10dp"
+            android:textSize="12sp"
+            android:textColor="#888888"
+            android:background="#FFFFFF"
+            android:text="Pick a GGUF model to begin." />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#E5E5E5" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/messages"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
             android:layout_weight="1"
-            android:hint="Pick a GGUF model first"
-            android:enabled="false"
-            android:inputType="textMultiLine"
-            android:maxLines="4" />
+            android:paddingVertical="8dp"
+            android:clipToPadding="false"
+            android:scrollbars="vertical"
+            tools:listitem="@layout/item_message_assistant" />
 
-        <Button
-            android:id="@+id/send_btn"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:text="Pick model" />
+            android:orientation="horizontal"
+            android:gravity="bottom"
+            android:background="#FFFFFF"
+            android:padding="10dp">
+
+            <EditText
+                android:id="@+id/user_input"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/bg_input"
+                android:paddingHorizontal="16dp"
+                android:paddingVertical="10dp"
+                android:hint="Pick a GGUF model first"
+                android:textSize="14sp"
+                android:enabled="false"
+                android:inputType="textMultiLine"
+                android:maxLines="4" />
+
+            <Button
+                android:id="@+id/send_btn"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="16dp"
+                android:textSize="13sp"
+                android:text="Pick model" />
+
+        </LinearLayout>
 
     </LinearLayout>
 
-</LinearLayout>
+    <!-- Expandable settings panel, toggled by the floating ball. -->
+    <LinearLayout
+        android:id="@+id/settings_panel"
+        android:layout_width="280dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="20dp"
+        android:layout_marginBottom="88dp"
+        android:orientation="vertical"
+        android:background="@drawable/bg_panel"
+        android:elevation="8dp"
+        android:padding="16dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Settings"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:textColor="#333333" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Backend"
+            android:textSize="12sp"
+            android:textColor="#888888" />
+
+        <RadioGroup
+            android:id="@+id/backend_group"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/backend_cpu"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:checked="true"
+                android:textSize="13sp"
+                android:text="CPU" />
+
+            <RadioButton
+                android:id="@+id/backend_vulkan"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textSize="13sp"
+                android:text="Vulkan" />
+
+            <RadioButton
+                android:id="@+id/backend_opencl"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textSize="13sp"
+                android:text="OpenCL" />
+
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Max tokens"
+            android:textSize="12sp"
+            android:textColor="#888888" />
+
+        <EditText
+            android:id="@+id/max_tokens"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_input"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="8dp"
+            android:textSize="13sp"
+            android:inputType="number"
+            android:maxLines="1"
+            android:text="1024" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="More parameters coming soon…"
+            android:textSize="11sp"
+            android:textColor="#BBBBBB" />
+
+    </LinearLayout>
+
+    <!-- Draggable floating ball; tap to expand/collapse the settings panel. -->
+    <TextView
+        android:id="@+id/settings_ball"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="20dp"
+        android:background="@drawable/bg_ball"
+        android:elevation="6dp"
+        android:gravity="center"
+        android:text="⚙"
+        android:textSize="24sp"
+        android:textColor="#FFFFFF"
+        android:contentDescription="Settings" />
+
+</FrameLayout>

@@ -1,7 +1,12 @@
 <resources>
-    <style name="Theme.LammaAppVulkan" parent="Theme.AppCompat.DayNight.DarkActionBar">
+    <!-- NoActionBar: hide the app title bar entirely. -->
+    <style name="Theme.LammaAppVulkan" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="colorPrimary">#3F51B5</item>
         <item name="colorPrimaryDark">#303F9F</item>
         <item name="colorAccent">#FF4081</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:statusBarColor">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">#F7F7F8</item>
     </style>
 </resources>

@@ -22,21 +22,22 @@ public final class InferenceEngine {
         System.loadLibrary("ggml-base");
         System.loadLibrary("ggml");
         System.loadLibrary("ggml-cpu");
-        // libggml-vulkan.so is still pulled in automatically via libllama.so's
-        // DT_NEEDED, but inference is pinned to the CPU device (see
-        // lamma_vulkan_jni.cpp nativeLoadModel), so Vulkan is never used.
-//        System.loadLibrary("ggml-vulkan");
+        // GPU backends: register their devices with ggml. The active one is
+        // chosen at model-load time (see lamma_vulkan_jni.cpp nativeLoadModel).
+        System.loadLibrary("ggml-vulkan");
+        System.loadLibrary("ggml-opencl");
         System.loadLibrary("llama-common");
         System.loadLibrary("llama");
 
-        System.loadLibrary("lamma-vulkan");
+        System.loadLibrary("lamma-app");
     }
 
     /** Receives streamed assistant text. Callbacks arrive on a background thread. */
     public interface TokenListener {
         void onToken(String chunk);
 
-        void onComplete();
+        /** @param generatedTokens number of tokens produced in this run */
+        void onComplete(int generatedTokens);
 
         void onError(Throwable t);
     }
@@ -63,7 +64,7 @@ public final class InferenceEngine {
     // Native methods implemented in lamma_vulkan_jni.cpp (names must match JNI exports).
     private native void nativeInit();
 
-    private native int nativeLoadModel(String path);
+    private native int nativeLoadModel(String path, String backend);
 
     private native int nativeProcessUserPrompt(String msg, int nPredict);
 
@@ -91,9 +92,9 @@ public final class InferenceEngine {
         }
     }
 
-    /** Load a GGUF model. Returns true on success. */
-    public boolean loadModel(String path) {
-        return nativeLoadModel(path) == 0;
+    /** Load a GGUF model on the given backend ("cpu" | "vulkan" | "opencl"). Returns true on success. */
+    public boolean loadModel(String path, String backend) {
+        return nativeLoadModel(path, backend) == 0;
     }
 
     /**
@@ -104,19 +105,21 @@ public final class InferenceEngine {
         executor.execute(() -> {
             try {
                 if (nativeProcessUserPrompt(message, nPredict) != 0) {
-                    listener.onComplete();
+                    listener.onComplete(0);
                     return;
                 }
+                int tokens = 0;
                 while (true) {
                     String chunk = nativeGenerateNextToken();
                     if (chunk == null) {
                         break;
                     }
+                    tokens++; // each non-null return is exactly one sampled token
                     if (!chunk.isEmpty()) {
                         listener.onToken(chunk);
                     }
                 }
-                listener.onComplete();
+                listener.onComplete(tokens);
             } catch (Throwable t) {
                 listener.onError(t);
             }

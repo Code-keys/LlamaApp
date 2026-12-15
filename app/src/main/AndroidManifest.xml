@@ -8,6 +8,15 @@
         android:theme="@style/Theme.LammaAppVulkan"
         android:supportsRtl="true">
 
+        <!-- Expose the vendor OpenCL implementation to the app namespace
+             (our libggml-opencl.so has DT_NEEDED libOpenCL.so). -->
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libOpenCL_adreno.so"
+            android:required="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

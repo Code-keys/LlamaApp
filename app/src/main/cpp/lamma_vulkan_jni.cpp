@@ -39,8 +39,28 @@ constexpr int   DEFAULT_CONTEXT_SIZE = 8192;
 constexpr int   OVERFLOW_HEADROOM    = 4;
 constexpr int   BATCH_SIZE           = 512;
 constexpr float DEFAULT_SAMPLER_TEMP = 0.7f;
-// CPU inference: no layers are offloaded to the Vulkan GPU.
-constexpr int   N_GPU_LAYERS         = 0;
+// GPU inference (Vulkan or OpenCL): offload all layers.
+constexpr int   N_GPU_LAYERS         = 99;
+
+// Backend selected at model-load time: "cpu" | "vulkan" | "opencl".
+static std::string g_backend = "cpu";
+
+// Find the GPU device belonging to a specific backend ("vulkan" / "opencl").
+// ggml device names: "Vulkan0", "GPUOpenCL", "CPU", ...
+static ggml_backend_dev_t find_gpu_device(const std::string & backend) {
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        const std::string name = ggml_backend_dev_name(dev);
+        LOGd("find_gpu_device [%zu]  %s", i, name.c_str());
+
+        if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) {
+            continue;
+        }
+        if (backend == "vulkan" && name.find("Vulkan") != std::string::npos) return dev;
+        if (backend == "opencl" && name.find("OpenCL") != std::string::npos) return dev;
+    }
+    return nullptr;
+}
 
 // ---------------------------------------------------------------------------
 // llama.cpp resources
@@ -273,26 +293,50 @@ Java_com_lamma_vulkan_InferenceEngine_nativeInit(JNIEnv *, jobject) {
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_lamma_vulkan_InferenceEngine_nativeLoadModel(JNIEnv *env, jobject, jstring jpath) {
+Java_com_lamma_vulkan_InferenceEngine_nativeLoadModel(JNIEnv *env, jobject,
+                                                      jstring jpath, jstring jbackend) {
     const char * path = env->GetStringUTFChars(jpath, nullptr);
+    const char * backend_c = env->GetStringUTFChars(jbackend, nullptr);
+    std::string backend = backend_c ? backend_c : "cpu";
+    env->ReleaseStringUTFChars(jbackend, backend_c);
 
     llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = N_GPU_LAYERS;   // CPU inference: keep all layers on the CPU
     // mmap the weights: file-backed pages are reclaimable under memory
     // pressure instead of committing ~5 GB of anonymous RAM (the LMK killer
     // that crashed the Vulkan run).
     mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
 
-    // Pin inference to the CPU device so nothing can land on the Vulkan GPU
-    // even though libggml-vulkan.so is linked in (DT_NEEDED of libllama.so).
-    static ggml_backend_dev_t cpu_only[2] = { nullptr, nullptr };
-    if (cpu_only[0] == nullptr) {
-        cpu_only[0] = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    // Pin inference to the device selected in the UI.
+    static ggml_backend_dev_t dev_list[2] = { nullptr, nullptr };
+    dev_list[0] = nullptr;
+    if (backend == "cpu") {
+        mparams.n_gpu_layers = 0;
+        dev_list[0] = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    } else {
+        dev_list[0] = find_gpu_device(backend);
+        if (dev_list[0] != nullptr) {
+            mparams.n_gpu_layers = N_GPU_LAYERS;
+        } else {
+            LOGe("backend '%s' not available, falling back to CPU", backend.c_str());
+            mparams.n_gpu_layers = 0;
+            dev_list[0] = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+            backend = "cpu";
+        }
     }
-    if (cpu_only[0] != nullptr) {
-        mparams.devices = cpu_only;
+    if (dev_list[0] != nullptr) {
+        mparams.devices = dev_list;
     }
-    LOGi("Loading model from %s (CPU, n_gpu_layers=%d)", path, mparams.n_gpu_layers);
+    g_backend = backend;
+    LOGi("Loading model from %s (backend=%s, n_gpu_layers=%d)", path, backend.c_str(), mparams.n_gpu_layers);
+
+    // Reload (e.g. backend switch): free the previous resources first,
+    // otherwise two copies of the model would sit in RAM simultaneously.
+    if (g_sampler)   { common_sampler_free(g_sampler); g_sampler = nullptr; }
+    if (g_context)   { llama_free(g_context); g_context = nullptr; }
+    if (g_model)     { llama_model_free(g_model); g_model = nullptr; }
+    g_chat_templates.reset();
+    reset_long_term_states(false);
+    reset_short_term_states();
 
     g_model = llama_model_load_from_file(path, mparams);
     env->ReleaseStringUTFChars(jpath, path);
@@ -389,7 +433,8 @@ Java_com_lamma_vulkan_InferenceEngine_nativeGenerateFull(JNIEnv *env, jobject,
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_lamma_vulkan_InferenceEngine_nativeSystemInfo(JNIEnv *env, jobject) {
     std::ostringstream os;
-    os << "llama " << llama_version() << " | CPU inference (n_gpu_layers=" << N_GPU_LAYERS << ")";
+    os << "llama " << llama_version() << " | backend=" << g_backend
+       << " (n_gpu_layers=" << (g_backend == "cpu" ? 0 : N_GPU_LAYERS) << ")";
     return env->NewStringUTF(os.str().c_str());
 }
 
