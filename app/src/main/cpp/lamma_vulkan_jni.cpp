@@ -1,0 +1,405 @@
+// JNI bridge for LammaAppVulkan.
+//
+// Adapted from examples/llama.android/lib/src/main/cpp/ai_chat.cpp to drive the
+// prebuilt (Vulkan-enabled) libllama.so / libllama-common.so via the C++ common API.
+//
+// Two ways to generate ("static chat format, process input -> chat output"):
+//   Streaming:  nativeProcessUserPrompt(input)  -> preprocess / "process输入" (prefill)
+//               nativeGenerateNextToken()       -> "stream" one chunk at a time (null = done)
+//   One-shot:   nativeGenerateFull(input, n)    -> return the complete reply at once
+//   messages are formatted with common_chat_format_single -> static chat format
+
+#include <android/log.h>
+#include <jni.h>
+
+#include <cmath>
+#include <sstream>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+#include "common.h"    // common_batch, common_tokenize, common_params_sampling
+#include "chat.h"      // common_chat_msg, common_chat_format_single, common_chat_templates
+#include "sampling.h"  // common_sampler_*
+#include "llama.h"
+
+#define LOG_TAG "LammaVulkan"
+#define LOGi(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
+#define LOGd(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
+#define LOGw(...) __android_log_print(ANDROID_LOG_WARN,  LOG_TAG, __VA_ARGS__)
+#define LOGe(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+// ---------------------------------------------------------------------------
+// Tunables
+// ---------------------------------------------------------------------------
+constexpr int   N_THREADS_MIN        = 2;
+constexpr int   N_THREADS_MAX        = 6;
+constexpr int   N_THREADS_HEADROOM   = 2;
+constexpr int   DEFAULT_CONTEXT_SIZE = 8192;
+constexpr int   OVERFLOW_HEADROOM    = 4;
+constexpr int   BATCH_SIZE           = 512;
+constexpr float DEFAULT_SAMPLER_TEMP = 0.7f;
+// CPU inference: no layers are offloaded to the Vulkan GPU.
+constexpr int   N_GPU_LAYERS         = 0;
+
+// ---------------------------------------------------------------------------
+// llama.cpp resources
+// ---------------------------------------------------------------------------
+static llama_model                    * g_model;
+static llama_context                  * g_context;
+static common_batch                     g_batch;
+static common_chat_templates_ptr        g_chat_templates;
+static common_sampler                 * g_sampler;
+
+// Long-term chat state
+constexpr const char * ROLE_SYSTEM    = "system";
+constexpr const char * ROLE_USER      = "user";
+constexpr const char * ROLE_ASSISTANT = "assistant";
+
+static std::vector<common_chat_msg> chat_msgs;
+static llama_pos system_prompt_position;
+static llama_pos current_position;
+
+// Short-term generation state
+static llama_pos       stop_generation_position;
+static std::string     cached_token_chars;
+static std::ostringstream assistant_ss;
+
+static void reset_long_term_states(bool clear_kv = true) {
+    chat_msgs.clear();
+    system_prompt_position = 0;
+    current_position = 0;
+    if (clear_kv && g_context) {
+        llama_memory_clear(llama_get_memory(g_context), false);
+    }
+}
+
+static void reset_short_term_states() {
+    stop_generation_position = 0;
+    cached_token_chars.clear();
+    assistant_ss.str("");
+}
+
+static void shift_context() {
+    const int n_discard = (int) ((current_position - system_prompt_position) / 2);
+    LOGw("%s: Discarding %d tokens", __func__, n_discard);
+    llama_memory_seq_rm(llama_get_memory(g_context), 0, system_prompt_position,
+                        system_prompt_position + n_discard);
+    llama_memory_seq_add(llama_get_memory(g_context), 0, system_prompt_position + n_discard,
+                         current_position, -n_discard);
+    current_position -= n_discard;
+}
+
+static std::string chat_add_and_format(const std::string & role, const std::string & content) {
+    common_chat_msg new_msg;
+    new_msg.role    = role;
+    new_msg.content = content;
+    // use_jinja = true: modern GGUFs (e.g. Gemma-4) ship Jinja-only chat
+    // templates; the legacy applier throws std::runtime_error("this custom
+    // template is not supported, try using --jinja") on them.
+    auto formatted  = common_chat_format_single(
+            g_chat_templates.get(), chat_msgs, new_msg, role == ROLE_USER, /* use_jinja */ true);
+    chat_msgs.push_back(new_msg);
+    LOGi("%s: formatted %s message", __func__, role.c_str());
+    return formatted;
+}
+
+static int decode_tokens_in_batches(const std::vector<llama_token> & tokens,
+                                    llama_pos start_pos,
+                                    bool compute_last_logit = false) {
+    for (int i = 0; i < (int) tokens.size(); i += BATCH_SIZE) {
+        const int cur = std::min((int) tokens.size() - i, BATCH_SIZE);
+
+        if (start_pos + i + cur >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+            shift_context();
+        }
+
+        g_batch.clear();
+        for (int j = 0; j < cur; j++) {
+            const bool want_logit = compute_last_logit && (i + j == (int) tokens.size() - 1);
+            g_batch.add(tokens[i + j], start_pos + i + j, 0, want_logit);
+        }
+
+        if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
+            LOGe("%s: llama_process(DECODE) failed", __func__);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static bool is_valid_utf8(const char * s) {
+    if (!s) return true;
+    const auto * b = (const unsigned char *) s;
+    while (*b != 0x00) {
+        int n;
+        if ((*b & 0x80) == 0x00)      n = 1;
+        else if ((*b & 0xE0) == 0xC0) n = 2;
+        else if ((*b & 0xF0) == 0xE0) n = 3;
+        else if ((*b & 0xF8) == 0xF0) n = 4;
+        else return false;
+        b += 1;
+        for (int i = 1; i < n; i++) {
+            if ((*b & 0xC0) != 0x80) return false;
+            b += 1;
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Generation helpers shared by the streaming and one-shot entry points
+// ---------------------------------------------------------------------------
+
+// Preprocess ("process输入") a user message: format with the chat template,
+// tokenize, decode the prompt batches and arm the stop position.
+// Returns 0 on success. Exceptions from template application are caught here
+// so they never cross the JNI boundary (an uncaught C++ exception aborts the
+// whole process).
+static int process_user_prompt(const std::string & msg, int n_predict) {
+    reset_short_term_states();
+
+    try {
+
+    std::string formatted(msg);
+    const bool has_template = common_chat_templates_was_explicit(g_chat_templates.get());
+    if (has_template) {
+        formatted = chat_add_and_format(ROLE_USER, msg);
+    }
+
+    auto tokens = common_tokenize(g_context, formatted, has_template, has_template);
+    const int max_tokens = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
+    if ((int) tokens.size() > max_tokens) {
+        tokens.resize(max_tokens);
+        LOGw("Prompt truncated to %d tokens", max_tokens);
+    }
+
+    if (decode_tokens_in_batches(tokens, current_position, /* compute_last_logit */ true)) {
+        return 2;
+    }
+    current_position += (int) tokens.size();
+    stop_generation_position = current_position + n_predict;
+    LOGi("Processed user prompt (%d tokens). stop@%d", (int) tokens.size(), stop_generation_position);
+    return 0;
+
+    } catch (const std::exception & e) {
+        LOGe("%s: %s", __func__, e.what());
+        return 3;
+    } catch (...) {
+        LOGe("%s: unknown error", __func__);
+        return 3;
+    }
+}
+
+// Generate one token. Returns false once generation is finished (EOG token,
+// stop position reached or decode failure). `chunk` receives the decoded
+// UTF-8 piece to emit and may be empty while multi-byte characters are still
+// being assembled in cached_token_chars.
+// Never lets a C++ exception escape to JNI (would abort the process): template
+// application etc. can throw std::runtime_error, which is logged and treated
+// as end-of-generation.
+static bool generate_next_token_chunk(std::string & chunk) {
+    chunk.clear();
+    if (!g_context) {
+        return false;
+    }
+    try {
+
+    if (current_position >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+        shift_context();
+    }
+    if (current_position >= stop_generation_position) {
+        return false;
+    }
+
+    const llama_token tok = common_sampler_sample(g_sampler, g_context, -1);
+    common_sampler_accept(g_sampler, tok, true);
+
+    g_batch.clear();
+    g_batch.add(tok, current_position, 0, true);
+    if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
+        LOGe("%s: decode failed for generated token", __func__);
+        return false;
+    }
+    current_position++;
+
+    if (llama_vocab_is_eog(llama_model_get_vocab(g_model), tok)) {
+        chat_add_and_format(ROLE_ASSISTANT, assistant_ss.str());
+        return false;
+    }
+
+    cached_token_chars += common_token_to_piece(g_context, tok);
+    if (is_valid_utf8(cached_token_chars.c_str())) {
+        chunk = cached_token_chars;
+        assistant_ss << cached_token_chars;
+        cached_token_chars.clear();
+    }
+    return true;
+
+    } catch (const std::exception & e) {
+        LOGe("%s: %s", __func__, e.what());
+        return false;
+    } catch (...) {
+        LOGe("%s: unknown error", __func__);
+        return false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JNI exports  (class com.lamma.vulkan.InferenceEngine)
+// ---------------------------------------------------------------------------
+
+static void jni_log_callback(enum ggml_log_level level, const char * text, void *) {
+    int prio;
+    switch (level) {
+        case GGML_LOG_LEVEL_DEBUG: prio = ANDROID_LOG_DEBUG; break;
+        case GGML_LOG_LEVEL_INFO:  prio = ANDROID_LOG_INFO;  break;
+        case GGML_LOG_LEVEL_WARN:  prio = ANDROID_LOG_WARN;  break;
+        case GGML_LOG_LEVEL_ERROR: prio = ANDROID_LOG_ERROR; break;
+        default:                   prio = ANDROID_LOG_INFO;  break; // GGML_LOG_LEVEL_CONT etc.
+    }
+    __android_log_print(prio, LOG_TAG, "%s", text);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_lamma_vulkan_InferenceEngine_nativeInit(JNIEnv *, jobject) {
+    llama_log_set(jni_log_callback, nullptr);
+
+    // Register statically-linked backends (Vulkan registers itself when
+    // libggml-vulkan.so loads; ggml_backend_load_all is a harmless safety net).
+    ggml_backend_load_all();
+    llama_backend_init();
+    LOGi("Backend initialized");
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_lamma_vulkan_InferenceEngine_nativeLoadModel(JNIEnv *env, jobject, jstring jpath) {
+    const char * path = env->GetStringUTFChars(jpath, nullptr);
+
+    llama_model_params mparams = llama_model_default_params();
+    mparams.n_gpu_layers = N_GPU_LAYERS;   // CPU inference: keep all layers on the CPU
+    // mmap the weights: file-backed pages are reclaimable under memory
+    // pressure instead of committing ~5 GB of anonymous RAM (the LMK killer
+    // that crashed the Vulkan run).
+    mparams.load_mode = LLAMA_LOAD_MODE_MMAP;
+
+    // Pin inference to the CPU device so nothing can land on the Vulkan GPU
+    // even though libggml-vulkan.so is linked in (DT_NEEDED of libllama.so).
+    static ggml_backend_dev_t cpu_only[2] = { nullptr, nullptr };
+    if (cpu_only[0] == nullptr) {
+        cpu_only[0] = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    }
+    if (cpu_only[0] != nullptr) {
+        mparams.devices = cpu_only;
+    }
+    LOGi("Loading model from %s (CPU, n_gpu_layers=%d)", path, mparams.n_gpu_layers);
+
+    g_model = llama_model_load_from_file(path, mparams);
+    env->ReleaseStringUTFChars(jpath, path);
+    if (!g_model) {
+        LOGe("llama_model_load_from_file failed");
+        return 1;
+    }
+
+    // Context
+    const int n_threads = std::max(N_THREADS_MIN,
+            std::min(N_THREADS_MAX, (int) sysconf(_SC_NPROCESSORS_ONLN) - N_THREADS_HEADROOM));
+    llama_context_params cparams = llama_context_default_params();
+    int n_ctx = DEFAULT_CONTEXT_SIZE;
+    const int trained = llama_model_n_ctx_train(g_model);
+    if (trained > 0 && n_ctx > trained) n_ctx = trained;
+    cparams.n_ctx          = n_ctx;
+    cparams.n_batch        = BATCH_SIZE;
+    cparams.n_ubatch       = BATCH_SIZE;
+    cparams.n_threads      = n_threads;
+    cparams.n_threads_batch = n_threads;
+
+    g_context = llama_init_from_model(g_model, cparams);
+    if (!g_context) {
+        LOGe("llama_init_from_model failed");
+        return 2;
+    }
+
+    try {
+        g_batch          = common_batch(g_context);
+        g_chat_templates = common_chat_templates_init(g_model, "");
+        common_params_sampling sparams;
+        sparams.temp = DEFAULT_SAMPLER_TEMP;
+        g_sampler   = common_sampler_init(g_model, sparams);
+    } catch (const std::exception & e) {
+        LOGe("init failed: %s", e.what());
+        return 3;
+    } catch (...) {
+        LOGe("init failed: unknown error");
+        return 3;
+    }
+
+    reset_long_term_states();
+    reset_short_term_states();
+
+    LOGi("Model ready. ctx=%d threads=%d", n_ctx, n_threads);
+    return 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_lamma_vulkan_InferenceEngine_nativeProcessUserPrompt(JNIEnv *env, jobject,
+                                                              jstring jmsg, jint n_predict) {
+    if (!g_context) return 1;
+
+    const char * msg = env->GetStringUTFChars(jmsg, nullptr);
+    std::string user_msg(msg);
+    env->ReleaseStringUTFChars(jmsg, msg);
+
+    return process_user_prompt(user_msg, n_predict);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_lamma_vulkan_InferenceEngine_nativeGenerateNextToken(JNIEnv *env, jobject) {
+    std::string chunk;
+    if (!generate_next_token_chunk(chunk)) {
+        return nullptr;
+    }
+    return env->NewStringUTF(chunk.c_str());
+}
+
+// One-shot generation ("直接使用所有的输出"): process the prompt then run the
+// whole decode loop here and return the complete assistant reply at once.
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_lamma_vulkan_InferenceEngine_nativeGenerateFull(JNIEnv *env, jobject,
+                                                         jstring jmsg, jint n_predict) {
+    if (!g_context) return nullptr;
+
+    const char * msg = env->GetStringUTFChars(jmsg, nullptr);
+    std::string user_msg(msg);
+    env->ReleaseStringUTFChars(jmsg, msg);
+
+    if (process_user_prompt(user_msg, n_predict) != 0) {
+        return nullptr;
+    }
+
+    std::string reply;
+    std::string chunk;
+    while (generate_next_token_chunk(chunk)) {
+        reply += chunk;
+    }
+    LOGi("%s: finished, %d chars", __func__, (int) reply.size());
+    return env->NewStringUTF(reply.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_lamma_vulkan_InferenceEngine_nativeSystemInfo(JNIEnv *env, jobject) {
+    std::ostringstream os;
+    os << "llama " << llama_version() << " | CPU inference (n_gpu_layers=" << N_GPU_LAYERS << ")";
+    return env->NewStringUTF(os.str().c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_lamma_vulkan_InferenceEngine_nativeCleanup(JNIEnv *, jobject) {
+    if (g_sampler)   { common_sampler_free(g_sampler); g_sampler = nullptr; }
+    if (g_context)   { llama_free(g_context); g_context = nullptr; }
+    if (g_model)     { llama_model_free(g_model); g_model = nullptr; }
+    g_chat_templates.reset();
+    reset_long_term_states(false);
+    reset_short_term_states();
+    LOGi("Cleaned up");
+}

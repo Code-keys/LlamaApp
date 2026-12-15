@@ -1,0 +1,36 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+*.ipr
+*.iws
+captures/
+.externalNativeBuild/
+
+# CMake / NDK native build output
+.cxx/
+**/.cxx/
+
+# Local machine config (SDK path etc.)
+local.properties
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.log
+
+# Signing / keystore
+*.jks
+*.keystore
+
+# APK / outputs
+*.apk
+*.aab
+*.ap_
+*.dex
