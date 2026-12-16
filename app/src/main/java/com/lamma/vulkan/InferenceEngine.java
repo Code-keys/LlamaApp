@@ -19,15 +19,15 @@ public final class InferenceEngine {
     static {
         // Load the prebuilt llama.cpp / ggml shared libraries first, then the JNI
         // wrapper, so the dynamic linker can resolve all DT_NEEDED entries.
-        System.loadLibrary("ggml-base");
-        System.loadLibrary("ggml");
-        System.loadLibrary("ggml-cpu");
-        // GPU backends: register their devices with ggml. The active one is
-        // chosen at model-load time (see lamma_vulkan_jni.cpp nativeLoadModel).
-        System.loadLibrary("ggml-vulkan");
-        System.loadLibrary("ggml-opencl");
-        System.loadLibrary("llama-common");
-        System.loadLibrary("llama");
+//        System.loadLibrary("ggml-base");
+//        System.loadLibrary("ggml");
+//        System.loadLibrary("ggml-cpu");
+//        // GPU backends: register their devices with ggml. The active one is
+//        // chosen at model-load time (see lamma_vulkan_jni.cpp nativeLoadModel).
+//        System.loadLibrary("ggml-vulkan");
+//        System.loadLibrary("ggml-opencl");
+//        System.loadLibrary("llama-common");
+//        System.loadLibrary("llama");
 
         System.loadLibrary("lamma-app");
     }
@@ -62,7 +62,7 @@ public final class InferenceEngine {
     }
 
     // Native methods implemented in lamma_vulkan_jni.cpp (names must match JNI exports).
-    private native void nativeInit();
+    private native String nativeInit();
 
     private native int nativeLoadModel(String path, String backend);
 
@@ -79,8 +79,8 @@ public final class InferenceEngine {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     /** Initialize the llama.cpp backend (call once). */
-    public void initialize() {
-        nativeInit();
+    public String initialize() {
+        return nativeInit();
     }
 
     /** A short human-readable description of the active backend. */

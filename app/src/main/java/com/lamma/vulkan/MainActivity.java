@@ -100,7 +100,9 @@ public class MainActivity extends AppCompatActivity {
 
         // Initialize the llama.cpp backend (Vulkan registers itself).
         io.execute(() -> {
-            InferenceEngine.getInstance().initialize();
+            String initinfo = InferenceEngine.getInstance().initialize();
+            runOnUiThread(() -> statusTv.setText("Backend: " + initinfo + "\nPick a GGUF model to begin."));
+
             String info = InferenceEngine.getInstance().systemInfo();
             runOnUiThread(() -> statusTv.setText("Backend: " + info + "\nPick a GGUF model to begin."));
         });

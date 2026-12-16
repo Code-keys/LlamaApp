@@ -1,9 +1,18 @@
-# LammaApp + Llamacpp — 编译指令
+#  Gemma E4B +  LammaApp — 编译指令
 
 基于 `libllama.so` + 关键头文件构建的 Android 聊天 APP(纯 Java + JNI),使用 **Vulkan** GPU 加速。
 流式(`stream`)输出,聊天模板(`静态格式`)格式化,处理输入(`process输入`)后输出 chat 内容。
 
 构建配置参考 `audio-sharpa-onnx-app` 工程,**采用低版本 Gradle / AGP**(Groovy DSL)。
+
+
+
+|模型|backend|推理速度 Tockens/s|
+| --- | --- | --- |
+| GEMMA4 |   CPU  | 1.6 ~ 1.9 |
+| GEMMA4 | OpenCL | 6.5 ~ 8.1 |
+| GEMMA4 | Vulkan | NA  ~  NA |
+
 
 # Llamacpp official build
 

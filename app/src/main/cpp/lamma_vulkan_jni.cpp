@@ -13,6 +13,7 @@
 #include <jni.h>
 
 #include <cmath>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <unistd.h>
@@ -45,6 +46,12 @@ constexpr int   N_GPU_LAYERS         = 99;
 // Backend selected at model-load time: "cpu" | "vulkan" | "opencl".
 static std::string g_backend = "cpu";
 
+// Serializes all JNI entry points. Inference streams from the Java `executor`
+// thread while model (re)load runs on a different thread; without this lock a
+// backend switch frees/recreates g_context mid-generation, desyncing
+// current_position from the KV cache ("inconsistent sequence positions").
+static std::mutex g_mutex;
+
 // Find the GPU device belonging to a specific backend ("vulkan" / "opencl").
 // ggml device names: "Vulkan0", "GPUOpenCL", "CPU", ...
 static ggml_backend_dev_t find_gpu_device(const std::string & backend) {
@@ -53,7 +60,10 @@ static ggml_backend_dev_t find_gpu_device(const std::string & backend) {
         const std::string name = ggml_backend_dev_name(dev);
         LOGd("find_gpu_device [%zu]  %s", i, name.c_str());
 
-        if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) {
+        // Accept both discrete GPU and integrated GPU (Adreno reports as IGPU,
+        // e.g. Vulkan0 type=IGPU) - the name match below is authoritative.
+        const auto type = ggml_backend_dev_type(dev);
+        if (type != GGML_BACKEND_DEVICE_TYPE_GPU && type != GGML_BACKEND_DEVICE_TYPE_IGPU) {
             continue;
         }
         if (backend == "vulkan" && name.find("Vulkan") != std::string::npos) return dev;
@@ -114,14 +124,36 @@ static std::string chat_add_and_format(const std::string & role, const std::stri
     common_chat_msg new_msg;
     new_msg.role    = role;
     new_msg.content = content;
-    // use_jinja = true: modern GGUFs (e.g. Gemma-4) ship Jinja-only chat
-    // templates; the legacy applier throws std::runtime_error("this custom
-    // template is not supported, try using --jinja") on them.
-    auto formatted  = common_chat_format_single(
-            g_chat_templates.get(), chat_msgs, new_msg, role == ROLE_USER, /* use_jinja */ true);
+
+    // Replicates common_chat_format_single (diff-based incremental chat) but
+    // with enable_thinking = false: "fast mode", no reasoning block. The
+    // common_chat_format_single wrapper hardcodes thinking on.
+    common_chat_templates_inputs inputs;
+    inputs.use_jinja         = true;
+    // Match what common_chat_templates_init stores in tmpls (vocab-driven).
+    inputs.add_bos           = llama_vocab_get_add_bos(llama_model_get_vocab(g_model));
+    inputs.add_eos           = llama_vocab_get_add_eos(llama_model_get_vocab(g_model));
+    inputs.enable_thinking   = false;
+    inputs.reasoning_format  = COMMON_REASONING_FORMAT_NONE;
+
+    std::string fmt_past_msg;
+    if (!chat_msgs.empty()) {
+        inputs.messages              = chat_msgs;
+        inputs.add_generation_prompt = false;
+        fmt_past_msg = common_chat_templates_apply(g_chat_templates.get(), inputs).prompt.str();
+    }
+    std::ostringstream ss;
+    if (role == ROLE_USER && !fmt_past_msg.empty() && fmt_past_msg.back() == '\n') {
+        ss << "\n";
+    }
+    inputs.messages.push_back(new_msg);
+    inputs.add_generation_prompt = (role == ROLE_USER);
+    auto fmt_new_msg = common_chat_templates_apply(g_chat_templates.get(), inputs).prompt.str();
+    ss << fmt_new_msg.substr(fmt_past_msg.size(), fmt_new_msg.size() - fmt_past_msg.size());
+
     chat_msgs.push_back(new_msg);
-    LOGi("%s: formatted %s message", __func__, role.c_str());
-    return formatted;
+    LOGi("%s: formatted %s message (thinking off)", __func__, role.c_str());
+    return ss.str();
 }
 
 static int decode_tokens_in_batches(const std::vector<llama_token> & tokens,
@@ -142,6 +174,11 @@ static int decode_tokens_in_batches(const std::vector<llama_token> & tokens,
 
         if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
             LOGe("%s: llama_process(DECODE) failed", __func__);
+            // The KV cache may already contain earlier batches while
+            // current_position was never advanced. Clear it so the next
+            // prompt starts from a consistent state (loses chat history but
+            // avoids "inconsistent sequence positions" failures).
+            reset_long_term_states();
             return 1;
         }
     }
@@ -278,23 +315,43 @@ static void jni_log_callback(enum ggml_log_level level, const char * text, void 
         case GGML_LOG_LEVEL_ERROR: prio = ANDROID_LOG_ERROR; break;
         default:                   prio = ANDROID_LOG_INFO;  break; // GGML_LOG_LEVEL_CONT etc.
     }
-    __android_log_print(prio, LOG_TAG, "%s", text);
+    __android_log_print(prio, LOG_TAG, "[Inner]: %s", text);
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_lamma_vulkan_InferenceEngine_nativeInit(JNIEnv *, jobject) {
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_lamma_vulkan_InferenceEngine_nativeInit(JNIEnv *env, jobject) {
     llama_log_set(jni_log_callback, nullptr);
 
     // Register statically-linked backends (Vulkan registers itself when
     // libggml-vulkan.so loads; ggml_backend_load_all is a harmless safety net).
     ggml_backend_load_all();
     llama_backend_init();
-    LOGi("Backend initialized");
+
+    std::string INFOS = "";
+
+    // Diagnostic: list every registered backend device. If "GPUOpenCL" is
+    // missing here, libggml-opencl.so was not packaged into the APK (or its
+    // libOpenCL.so dependency failed to resolve) and OpenCL selection will
+    // silently fall back to CPU in nativeLoadModel.
+    const size_t n_dev = ggml_backend_dev_count();
+    for (size_t i = 0; i < n_dev; i++) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        LOGi("Registered device [%zu]: %s (type=%d)", i,
+             ggml_backend_dev_name(dev), (int) ggml_backend_dev_type(dev));
+        INFOS += ggml_backend_dev_name(dev);    INFOS += "\t";
+    }
+    if (find_gpu_device("opencl") == nullptr) {
+        LOGw("OpenCL backend not registered - is libggml-opencl.so in the APK?");
+        INFOS += "OpenCL backend not registered - is libggml-opencl.so in the APK?";
+    }
+    LOGi("Backend initialized (%zu devices)", n_dev);
+    return env->NewStringUTF( INFOS.c_str() );
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_lamma_vulkan_InferenceEngine_nativeLoadModel(JNIEnv *env, jobject,
                                                       jstring jpath, jstring jbackend) {
+    std::lock_guard<std::mutex> lock(g_mutex);
     const char * path = env->GetStringUTFChars(jpath, nullptr);
     const char * backend_c = env->GetStringUTFChars(jbackend, nullptr);
     std::string backend = backend_c ? backend_c : "cpu";
@@ -388,6 +445,7 @@ Java_com_lamma_vulkan_InferenceEngine_nativeLoadModel(JNIEnv *env, jobject,
 extern "C" JNIEXPORT jint JNICALL
 Java_com_lamma_vulkan_InferenceEngine_nativeProcessUserPrompt(JNIEnv *env, jobject,
                                                               jstring jmsg, jint n_predict) {
+    std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_context) return 1;
 
     const char * msg = env->GetStringUTFChars(jmsg, nullptr);
@@ -399,6 +457,7 @@ Java_com_lamma_vulkan_InferenceEngine_nativeProcessUserPrompt(JNIEnv *env, jobje
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_lamma_vulkan_InferenceEngine_nativeGenerateNextToken(JNIEnv *env, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
     std::string chunk;
     if (!generate_next_token_chunk(chunk)) {
         return nullptr;
@@ -411,6 +470,7 @@ Java_com_lamma_vulkan_InferenceEngine_nativeGenerateNextToken(JNIEnv *env, jobje
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_lamma_vulkan_InferenceEngine_nativeGenerateFull(JNIEnv *env, jobject,
                                                          jstring jmsg, jint n_predict) {
+    std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_context) return nullptr;
 
     const char * msg = env->GetStringUTFChars(jmsg, nullptr);
@@ -440,6 +500,7 @@ Java_com_lamma_vulkan_InferenceEngine_nativeSystemInfo(JNIEnv *env, jobject) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_lamma_vulkan_InferenceEngine_nativeCleanup(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
     if (g_sampler)   { common_sampler_free(g_sampler); g_sampler = nullptr; }
     if (g_context)   { llama_free(g_context); g_context = nullptr; }
     if (g_model)     { llama_model_free(g_model); g_model = nullptr; }
