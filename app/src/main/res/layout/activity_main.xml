@@ -12,16 +12,43 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/status"
+        <!-- Top bar: ≡ (status) | eLuma | ✔ (settings) -->
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingHorizontal="16dp"
-            android:paddingVertical="10dp"
-            android:textSize="12sp"
-            android:textColor="#888888"
-            android:background="#FFFFFF"
-            android:text="Pick a GGUF model to begin." />
+            android:layout_height="48dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="#FFFFFF">
+
+            <ImageView
+                android:id="@+id/status_btn"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@drawable/ic_menu_lines"
+                android:contentDescription="Status" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="eLuma"
+                android:textSize="18sp"
+                android:textStyle="bold"
+                android:textColor="#333333" />
+
+            <ImageView
+                android:id="@+id/settings_btn"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:padding="12dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:src="@drawable/ic_check"
+                android:contentDescription="Settings" />
+
+        </LinearLayout>
 
         <View
             android:layout_width="match_parent"
@@ -60,28 +87,96 @@
                 android:inputType="textMultiLine"
                 android:maxLines="4" />
 
-            <Button
+            <!-- Circular icon button: ➕ pick model / ⬆ send -->
+            <ImageButton
                 android:id="@+id/send_btn"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
                 android:layout_marginStart="8dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="16dp"
-                android:textSize="13sp"
-                android:text="Pick model" />
+                android:layout_gravity="bottom"
+                android:background="@drawable/bg_icon_button"
+                android:padding="11dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_add"
+                android:contentDescription="Pick model" />
 
         </LinearLayout>
 
     </LinearLayout>
 
-    <!-- Expandable settings panel, toggled by the floating ball. -->
+    <!-- Status panel: latest info on top, full history below. Toggled by the ≡ button. -->
+    <LinearLayout
+        android:id="@+id/status_panel"
+        android:layout_width="300dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_marginTop="56dp"
+        android:layout_marginStart="12dp"
+        android:orientation="vertical"
+        android:background="@drawable/bg_panel"
+        android:elevation="8dp"
+        android:padding="16dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Status"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:textColor="#333333" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Latest"
+            android:textSize="12sp"
+            android:textColor="#888888" />
+
+        <TextView
+            android:id="@+id/status_latest"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textSize="13sp"
+            android:textColor="#333333"
+            android:text="No status yet." />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="History"
+            android:textSize="12sp"
+            android:textColor="#888888" />
+
+        <ScrollView
+            android:id="@+id/status_history_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="200dp"
+            android:layout_marginTop="2dp"
+            android:scrollbars="vertical">
+
+            <TextView
+                android:id="@+id/status_history"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textSize="12sp"
+                android:textColor="#666666"
+                android:text="—" />
+        </ScrollView>
+
+    </LinearLayout>
+
+    <!-- Settings panel: backend / parameters. Toggled by the ✔ button. -->
     <LinearLayout
         android:id="@+id/settings_panel"
         android:layout_width="280dp"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom|end"
-        android:layout_margin="20dp"
-        android:layout_marginBottom="88dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="56dp"
+        android:layout_marginEnd="12dp"
         android:orientation="vertical"
         android:background="@drawable/bg_panel"
         android:elevation="8dp"
@@ -163,20 +258,5 @@
             android:textColor="#BBBBBB" />
 
     </LinearLayout>
-
-    <!-- Draggable floating ball; tap to expand/collapse the settings panel. -->
-    <TextView
-        android:id="@+id/settings_ball"
-        android:layout_width="56dp"
-        android:layout_height="56dp"
-        android:layout_gravity="bottom|end"
-        android:layout_margin="20dp"
-        android:background="@drawable/bg_ball"
-        android:elevation="6dp"
-        android:gravity="center"
-        android:text="⚙"
-        android:textSize="24sp"
-        android:textColor="#FFFFFF"
-        android:contentDescription="Settings" />
 
 </FrameLayout>

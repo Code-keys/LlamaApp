@@ -1,19 +1,21 @@
 package com.lamma.vulkan;
 
+import android.annotation.SuppressLint;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
-import android.view.MotionEvent;
 import android.view.View;
-import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.RadioGroup;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -23,7 +25,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -35,22 +39,28 @@ import java.util.concurrent.Executors;
  *
  * Flow: pick a GGUF -> (copy to app storage + load on Vulkan GPU) ->
  * type a message -> "process输入" -> show the complete reply in the chat list at once.
+ *
+ * Top bar: ≡ opens the status panel (latest + history), eLuma title,
+ * ✔ opens the settings panel (backend / max tokens).
  */
 public class MainActivity extends AppCompatActivity {
 
-    private TextView statusTv;
+    private TextView statusLatestTv;
+    private TextView statusHistoryTv;
+    private ScrollView statusHistoryScroll;
     private RecyclerView messagesRv;
     private EditText userInputEt;
-    private Button sendBtn;
+    private ImageButton sendBtn;
     private RadioGroup backendGroup;
+    private View statusPanel;
     private View settingsPanel;
-    private View settingsBall;
     private EditText maxTokensEt;
 
     private boolean isModelReady = false;
     private String selectedBackend = "cpu";
     private String currentModelPath;
     private final List<Message> messages = new ArrayList<>();
+    private final List<String> statusHistory = new ArrayList<>();
     private final StringBuilder lastAssistant = new StringBuilder();
     private MessageAdapter adapter;
 
@@ -68,16 +78,22 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        statusTv = findViewById(R.id.status);
+        statusLatestTv = findViewById(R.id.status_latest);
+        statusHistoryTv = findViewById(R.id.status_history);
+        statusHistoryScroll = findViewById(R.id.status_history_scroll);
         messagesRv = findViewById(R.id.messages);
         userInputEt = findViewById(R.id.user_input);
         sendBtn = findViewById(R.id.send_btn);
         backendGroup = findViewById(R.id.backend_group);
+        statusPanel = findViewById(R.id.status_panel);
         settingsPanel = findViewById(R.id.settings_panel);
-        settingsBall = findViewById(R.id.settings_ball);
         maxTokensEt = findViewById(R.id.max_tokens);
 
-        setupSettingsBall();
+        // ≡ -> status panel (latest + history); ✔ -> settings panel.
+        findViewById(R.id.status_btn).setOnClickListener(v ->
+                togglePanel(statusPanel, /* pivotRight= */ false));
+        findViewById(R.id.settings_btn).setOnClickListener(v ->
+                togglePanel(settingsPanel, /* pivotRight= */ true));
 
         backendGroup.setOnCheckedChangeListener((group, checkedId) -> {
             String backend = checkedId == R.id.backend_vulkan ? "vulkan"
@@ -101,10 +117,10 @@ public class MainActivity extends AppCompatActivity {
         // Initialize the llama.cpp backend (Vulkan registers itself).
         io.execute(() -> {
             String initinfo = InferenceEngine.getInstance().initialize();
-            runOnUiThread(() -> statusTv.setText("Backend: " + initinfo + "\nPick a GGUF model to begin."));
+            postStatus("Backend: " + initinfo + "\nPick a GGUF model to begin.");
 
             String info = InferenceEngine.getInstance().systemInfo();
-            runOnUiThread(() -> statusTv.setText("Backend: " + info + "\nPick a GGUF model to begin."));
+            postStatus("Backend: " + info + "\nPick a GGUF model to begin.");
         });
 
         sendBtn.setOnClickListener(v -> {
@@ -116,67 +132,56 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    /** Make the settings ball draggable; a tap (no drag) toggles the settings panel. */
-    private void setupSettingsBall() {
-        settingsBall.setOnTouchListener(new View.OnTouchListener() {
-            private float downRawX, downRawY;
-            private float lastRawX, lastRawY;
-            private boolean dragging = false;
-
-            @Override
-            public boolean onTouch(View v, MotionEvent e) {
-                switch (e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        downRawX = lastRawX = e.getRawX();
-                        downRawY = lastRawY = e.getRawY();
-                        dragging = false;
-                        return true;
-                    case MotionEvent.ACTION_MOVE: {
-                        float rawX = e.getRawX();
-                        float rawY = e.getRawY();
-                        if (!dragging && (Math.abs(rawX - downRawX) > 12 || Math.abs(rawY - downRawY) > 12)) {
-                            dragging = true;
-                        }
-                        if (dragging) {
-                            v.setX(v.getX() + (rawX - lastRawX));
-                            v.setY(v.getY() + (rawY - lastRawY));
-                        }
-                        lastRawX = rawX;
-                        lastRawY = rawY;
-                        return true;
-                    }
-                    case MotionEvent.ACTION_UP:
-                    case MotionEvent.ACTION_CANCEL:
-                        if (!dragging) {
-                            toggleSettingsPanel();
-                        }
-                        return true;
-                }
-                return false;
-            }
+    /**
+     * Show/hide one of the top-bar panels (status / settings) with a small scale
+     * animation. Opening one panel closes the other.
+     */
+    private void togglePanel(View panel, boolean pivotRight) {
+        View other = (panel == statusPanel) ? settingsPanel : statusPanel;
+        if (panel.getVisibility() == View.VISIBLE) {
+            panel.animate()
+                    .scaleX(0f).scaleY(0f).setDuration(150)
+                    .withEndAction(() -> panel.setVisibility(View.GONE))
+                    .start();
+            return;
+        }
+        other.setVisibility(View.GONE);
+        panel.setVisibility(View.VISIBLE);
+        panel.setScaleX(0f);
+        panel.setScaleY(0f);
+        panel.post(() -> {
+            panel.setPivotX(pivotRight ? panel.getWidth() : 0f);
+            panel.setPivotY(0f);
+            panel.animate().scaleX(1f).scaleY(1f).setDuration(150).start();
         });
     }
 
-    private void toggleSettingsPanel() {
-        if (settingsPanel.getVisibility() == View.VISIBLE) {
-            settingsPanel.animate()
-                    .scaleX(0f).scaleY(0f).setDuration(150)
-                    .withEndAction(() -> settingsPanel.setVisibility(View.GONE))
-                    .start();
-        } else {
-            settingsPanel.setVisibility(View.VISIBLE);
-            settingsPanel.setScaleX(0f);
-            settingsPanel.setScaleY(0f);
-            settingsPanel.setPivotX(settingsPanel.getWidth());
-            settingsPanel.setPivotY(settingsPanel.getHeight());
-            settingsPanel.animate().scaleX(1f).scaleY(1f).setDuration(150).start();
-        }
+    /** Record a timestamped status entry; updates "Latest" and the scrolling history. */
+    private void postStatus(String msg) {
+        runOnUiThread(() -> {
+            String entry = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date())
+                    + "  " + msg;
+            statusHistory.add(entry);
+
+            statusLatestTv.setText(msg);
+
+            StringBuilder sb = new StringBuilder();
+            for (String s : statusHistory) {
+                if (sb.length() > 0) {
+                    sb.append("\n\n");
+                }
+                sb.append(s);
+            }
+            statusHistoryTv.setText(sb.toString());
+            statusHistoryScroll.post(() ->
+                    statusHistoryScroll.fullScroll(View.FOCUS_DOWN));
+        });
     }
 
     private void importModel(Uri uri) {
         sendBtn.setEnabled(false);
         userInputEt.setHint("Importing model...");
-        statusTv.setText("Importing model from:\n" + uri);
+        postStatus("Importing model from:\n" + uri);
 
         io.execute(() -> {
             String name = displayName(uri);
@@ -196,28 +201,34 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void loadModel(String path) {
+	private void loadModel(String path) {
         sendBtn.setEnabled(false);
         userInputEt.setEnabled(false);
         isModelReady = false;
         backendGroup.setEnabled(false);
-        statusTv.setText("Loading model (" + selectedBackend + ")...\n" + path);
 
+        postStatus("Loading model (" + selectedBackend + ")...\n" + path);
         io.execute(() -> {
+
             boolean ok = InferenceEngine.getInstance().loadModel(path, selectedBackend);
 
             runOnUiThread(() -> {
                 backendGroup.setEnabled(true);
                 if (ok) {
                     isModelReady = true;
-                    statusTv.setText("Model ready: " + new File(path).getName()
+                    postStatus("Model ready: " + new File(path).getName()
                             + "\n" + InferenceEngine.getInstance().systemInfo());
                     userInputEt.setEnabled(true);
                     userInputEt.setHint("Type and send a message");
-                    sendBtn.setText("Send");
+                    // ➕ (pick model) becomes ⬆ (send) once the model is ready.
+                    sendBtn.setImageResource(R.drawable.ic_send);
+                    sendBtn.setContentDescription("Send");
                     sendBtn.setEnabled(true);
                 } else {
-                    statusTv.setText("Failed to load model:\n" + path);
+                    postStatus("Failed to load model:\n" + path);
+                    // Still in "pick model" state: keep the ➕ icon.
+                    sendBtn.setImageResource(R.drawable.ic_add);
+                    sendBtn.setContentDescription("Pick model");
                     sendBtn.setEnabled(true);
                 }
             });
@@ -283,8 +294,8 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onError(Throwable t) {
+                postStatus("Error: " + t);
                 runOnUiThread(() -> {
-                    statusTv.setText("Error: " + t);
                     userInputEt.setEnabled(true);
                     sendBtn.setEnabled(true);
                 });
@@ -303,7 +314,7 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         } catch (IOException e) {
-            runOnUiThread(() -> statusTv.setText("Copy failed: " + e));
+            postStatus("Copy failed: " + e);
         }
     }
 

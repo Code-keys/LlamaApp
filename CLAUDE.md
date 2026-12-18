@@ -1,0 +1,55 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## 项目简介
+
+eLuma —— Android 聊天 APP(纯 Java + JNI,无 Kotlin),使用 llama.cpp 推理并支持 GPU 加速(Vulkan / OpenCL / CPU 三种 backend,运行时可切换)。流式(stream)输出,聊天模板(chat template)格式化。llama.cpp 以预编译共享库形式链接,本仓库只编译 JNI 层。
+
+## 编译 & 运行
+
+所有命令在仓库根目录执行(Gradle 8.7 wrapper,AGP 8.0.2,JDK 17):
+
+```bash
+./gradlew :app:assembleDebug              # 调试包(默认签名,可直接装真机)
+./gradlew :app:assembleRelease            # 发布包(需配置签名)
+./gradlew clean :app:assembleDebug        # 清理后重编
+./gradlew :app:externalNativeBuildDebug   # 只编原生层(CMake/JNI)
+
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n com.lamma.vulkan/.MainActivity
+```
+
+本工程无测试套件。如需命令行冒烟测试:按 `app/src/main/cpp/CMakeLists.txt` 编译 `llama-app` 独立可执行文件,连同 `.so` 推到设备同一目录,用 `LD_LIBRARY_PATH=.` 运行。
+
+首次构建会联网下载 Gradle 8.7 / AGP 8.0.2 / AndroidX 依赖。调试日志的 logcat tag 为 `LammaVulkan`。
+
+## 架构(三层,自上而下)
+
+- **Java UI 层**(`app/src/main/java/com/lamma/vulkan/`):`MainActivity`(聊天界面 + GGUF 模型选择器,模型拷入应用私有目录;设置面板含 backend 单选 cpu/vulkan/opencl,切换 backend 会重新加载模型)、`InferenceEngine`(JNI 包装 + 后台流式 executor)、`MessageAdapter`/`Message`(聊天气泡)。
+- **JNI 桥**(`app/src/main/cpp/lamma_vulkan_jni.cpp`,改编自 llama.cpp 的 `ai_chat.cpp`):导出符号为 `Java_com_lamma_vulkan_InferenceEngine_*`。流式 API 分两步:`nativeProcessUserPrompt(input)` 格式化/分词/预填充(prefill),之后 `nativeGenerateNextToken()` 逐段返回 token(null = 结束);`nativeGenerateFull()` 为一次性生成版本。消息用 `common_chat_format_single` 格式化。
+- **预编译 llama.cpp 库**(`libllama.so`、`libllama-common.so`、`libggml*.so`,含 `-vulkan` / `-opencl`):在别处编译好直接链接 —— 本仓库从不编译 llama.cpp 本体。
+
+JNI 关键状态机(全部为 `lamma_vulkan_jni.cpp` 中的静态全局):
+
+- `g_mutex` 串行化所有 JNI 入口 —— 推理在 Java executor 线程上流式进行,而模型重载可能从 UI 线程并发进入;缺了这把锁会导致 KV cache 位置错乱。
+- 长期对话状态(`chat_msgs`、`system_prompt_position`、`current_position`)与短期生成状态(token 缓冲,处理多字节 UTF-8 分段)分开维护;上下文溢出时 `shift_context()` 丢弃一半非 system token(默认 ctx 8192)。
+- backend 选择(`"cpu" | "vulkan" | "opencl"`)在模型加载时通过 `find_gpu_device()` 按 ggml 设备名匹配;GPU backend 全层 offload(`N_GPU_LAYERS = 99`)。
+
+## 外部依赖:llama.cpp
+
+`app/src/main/cpp/CMakeLists.txt` 硬编码 `LLAMA_SRC = /home/mi/AndroidStudioProjects/Gemma/LLAMACPP/llama.cpp`,预编译库链接自 `${LLAMA_SRC}/build-android-vulkan/bin`,头文件取自该源码树(`include/`、`common/`、`ggml/include/`)。预编译库用 NDK r26d 编译,JNI 层用 SDK NDK 26.1.10909125 —— 同属 r26 系 / libc++ 17 ABI,C++ 类型跨链接边界安全。仅支持 `arm64-v8a`。
+
+若 llama.cpp 头文件或预编译库变化(如 `llama_memory_*` / `common_*` API 更新),JNI 桥必须同步适配。
+
+## 构建注意点
+
+- **kotlin-stdlib 重复类**:即使没有 Kotlin 源码,AndroidX 也会传递依赖冲突版本的 kotlin-stdlib。`app/build.gradle` 用 `resolutionStrategy` 把所有 `org.jetbrains.kotlin` 依赖强制统一到 1.8.22 —— 改动依赖时保留此配置。
+- AGP 8.0.2 读新版 SDK XML 元数据产生的 **CXX5304 警告**是良性的,可忽略。
+- 构建配置刻意使用低版本 Gradle/AGP(Groovy DSL),仿照 `audio-sharpa-onnx-app` 工程。未经要求不要"升级" AGP/Gradle 或改成 Kotlin DSL。
+
+## 约定
+
+- 源码 Java 1.8 级别,Groovy Gradle DSL —— 全程无 Kotlin。
+- JNI 导出符号只依赖类名/方法名(`com.lamma.vulkan.InferenceEngine`);重命名该类需同步修改 JNI 符号名。
+- README.md 为中文编写,等同于本工程的构建文档(BUILD.md)—— 构建相关改动请同步更新它。
