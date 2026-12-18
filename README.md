@@ -1,13 +1,16 @@
 # eLuma:  LammaApp of Gemma E4B + 编译指令
 
-基于 `libllama.so` + 关键头文件构建的 Android 聊天 APP(纯 Java + JNI),使用 **Vulkan** GPU 加速。
-流式(`stream`)输出,聊天模板(`静态格式`)格式化,处理输入(`process输入`)后输出 chat 内容。
+基于 `libllama.so` + 关键头文件构建的 Android 聊天 APP(纯 Java + JNI),支持
+**CPU / Vulkan / OpenCL** 三种 backend,设置面板运行时可切换。
+流式(`stream`)输出,聊天模板(`静态格式`,thinking 关闭的快速模式)格式化,
+处理输入(`process输入`)后输出 chat 内容;每轮回复尾部附带性能统计
+(耗时 · token 数 · tok/s · 当前 backend)。
 
-构建配置参考 `audio-sharpa-onnx-app` 工程,**采用低版本 Gradle / AGP**(Groovy DSL)。
+构建配置 **采用低版本 Gradle / AGP**(Groovy DSL)。
 
 
 
-|模型|backend|推理速度 Tockens/s|
+|模型|backend|推理速度 Tokens/s|
 | --- | --- | --- |
 | GEMMA4 |   CPU  | 1.6 ~ 1.9 |
 | GEMMA4 | OpenCL | 6.5 ~ 8.1 |
@@ -16,10 +19,13 @@
 
 # Llamacpp official build
 
+三后端统一构建(ggml-cpu/OpenMP + ggml-vulkan + ggml-opencl,Adreno),
+产物目录 `build-android-vulkan/bin/`:
+
 ```sh
-> 
-> cmake   -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake   -DANDROID_ABI=arm64-v8a   -DANDROID_PLATFORM=android-28   -DGGML_NATIVE=OFF   -DGGML_OPENMP=ON   -DGGML_LLAMAFILE=OFF   -DLLAMA_OPENSSL=OFF   -B build-android -DGGML_VULKAN=OFF
-> cmake --build build-android --config Release -j32
+> git clone --depth=1 .......
+> cmake   -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake   -DANDROID_ABI=arm64-v8a   -DANDROID_PLATFORM=android-28   -DGGML_NATIVE=OFF   -DGGML_OPENMP=ON   -DGGML_LLAMAFILE=OFF   -DLLAMA_OPENSSL=OFF   -DGGML_VULKAN=ON   -DGGML_OPENCL=ON   -DBUILD_SHARED_LIBS=ON   -B build-android-vulkan
+> cmake --build build-android-vulkan --config Release -j32
 ```
 
 ## 环境要求
@@ -62,18 +68,20 @@
 
 首次构建会联网下载 Gradle 8.7 发行版、AGP 8.0.2、AndroidX 依赖。原生层用
 **CMake + NDK 26.1.10909125** 编译 `app/src/main/cpp/lamma_vulkan_jni.cpp`,
-并链接 `jniLibs/arm64-v8a/` 下的预编译库。
+并链接 `build-android-vulkan/bin/` 下的预编译库(`jniLibs/arm64-v8a/` 另含
+`libggml-opencl.so` / `libomp.so`)。
 
 ## 产物
 
 | 产物 | 路径 |
 |---|---|
 | APK | `app/build/outputs/apk/debug/app-debug.apk` |
-| JNI 库 | `app/build/intermediates/cxx/.../obj/arm64-v8a/liblamma-vulkan.so` |
+| JNI 库 | `app/build/intermediates/cxx/.../obj/arm64-v8a/liblamma-app.so` |
 
 APK 内含全部原生库(`lib/arm64-v8a/`):
-`liblamma-vulkan.so`(JNI) + `libllama.so` + `libllama-common.so` +
-`libggml.so` + `libggml-base.so` + `libggml-cpu.so` + `libggml-vulkan.so`(Vulkan 后端)。
+`liblamma-app.so`(JNI) + `libllama.so` + `libllama-common.so` +
+`libggml.so` + `libggml-base.so` + `libggml-cpu.so`(OpenMP) +
+`libggml-vulkan.so`(Vulkan 后端)+ `libggml-opencl.so`(OpenCL 后端)+ `libomp.so`。
 
 ## 安装 & 运行
 
@@ -85,14 +93,20 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.lamma.vulkan/.MainActivity
 ```
 
-运行流程:点 **Pick model** 选一个 `.gguf` 模型 → 自动拷入应用私有目录并在 **Vulkan GPU** 加载
-(全部层 offload,`n_gpu_layers = -1`)→ 输入消息 → **Send** → 流式输出回复。
+运行流程:点 ➕ 选一个 `.gguf` 模型 → 自动拷入应用私有目录并按设置面板所选
+backend 加载(默认 **CPU**;GPU backend 全层 offload,`n_gpu_layers = 99`)
+→ 输入消息 → ⬆ 发送 → 流式输出回复,气泡尾部附 `⏱ 耗时 · tokens · tok/s · backend`。
+
+顶栏:`≡` 打开状态面板(最新信息 + 带时间戳的历史),`eLuma` 标题,
+`✔` 打开设置面板(backend 单选 cpu/vulkan/opencl + max tokens)。
+切换 backend 会重新加载模型。
 
 ## 项目结构
 
 ```
 LammaAppVulkan/
-├── BUILD.md                     ← 本文件
+├── README.md                    ← 本文件(构建文档)
+├── CLAUDE.md                    Claude Code 指引(构建 & 架构说明)
 ├── settings.gradle              Gradle 设置(Groovy)
 ├── build.gradle                 根构建脚本(AGP 8.0.2)
 ├── gradle.properties
@@ -101,28 +115,35 @@ LammaAppVulkan/
 └── app/
     ├── build.gradle             应用构建(纯 Java,无 Kotlin)
     └── src/main/
-        ├── AndroidManifest.xml
+        ├── AndroidManifest.xml  含 uses-native-library(厂商 libOpenCL.so)
         ├── cpp/
         │   ├── CMakeLists.txt       链接预编译 libllama.so 等
         │   └── lamma_vulkan_jni.cpp JNI 桥(改编自官方 ai_chat.cpp)
         ├── java/com/lamma/vulkan/
         │   ├── InferenceEngine.java JNI 包装 + 后台流式(回调)
-        │   ├── MainActivity.java    聊天界面 + 选模型
+        │   ├── MainActivity.java    聊天界面 + 顶栏面板 + 选模型
         │   ├── MessageAdapter.java  聊天气泡 RecyclerView
         │   └── Message.java         消息数据
-        ├── jniLibs/arm64-v8a/       预编译 llama/ggml/Vulkan 库
-        └── res/                     布局 / 主题 / 气泡背景
+        ├── jniLibs/arm64-v8a/       libggml-opencl.so + libomp.so
+        │                            (其余 .so 由 CMake 链接路径打包)
+        └── res/                     布局 / 主题 / 气泡背景 / 图标
 ```
 
 ## 关键实现说明
 
 - **仅 Java**:`app/src/main/java` 下无任何 `.kt`;Gradle 未启用 Kotlin 插件。
 - **JNI 与语言无关**:C++ 导出名 `Java_com_lamma_vulkan_InferenceEngine_*` 只依赖类名+方法名,
-  换语言无需改 `lamma_vulkan_jni.cpp`。
-- **stream**:后台线程循环 `nativeGenerateNextToken()`,通过 `TokenListener.onToken(chunk)` 回调逐段吐出。
+  换语言无需改 `lamma_vulkan_jni.cpp`。产物库名 `liblamma-app.so`。
+- **stream**:后台线程循环 `nativeGenerateNextToken()`,通过 `TokenListener.onToken(chunk)` 回调逐段吐出;
+  结束时 `onComplete(generatedTokens)` 带回 token 数,UI 换算并追加 tok/s 性能统计。
 - **process输入**:`nativeProcessUserPrompt()` 格式化 + 分词 + `llama_process(DECODE)` 预填充。
-- **静态格式 / chat 输出**:每条消息用 `common_chat_format_single`(聊天模板)格式化,渲染进聊天气泡。
-- **Vulkan**:`libggml-vulkan.so` 加载时自动注册后端,`n_gpu_layers = -1` 全层 GPU offload。
+- **静态格式 / chat 输出**:每条消息经聊天模板格式化 —— 手写复刻 `common_chat_format_single`
+  的增量 diff 逻辑,改调 `common_chat_templates_apply` 并置 `enable_thinking = false`
+  (快速模式,不出 reasoning 块),渲染进聊天气泡。
+- **多 backend**:`nativeLoadModel(path, backend)` 按 `find_gpu_device()` 选设备
+  (`"cpu" | "vulkan" | "opencl"`);GPU backend 全层 offload(`n_gpu_layers = 99`),
+  匹配失败回落 CPU。切换 backend 先释放旧资源再重载(mmap 加载权重)。
+  `g_mutex` 串行化所有 JNI 入口,防止流式推理与模型重载并发破坏 KV cache。
 
 ## 构建配置注意点
 
@@ -137,8 +158,9 @@ LammaAppVulkan/
 
 - 头文件(`include/llama.h`、`include/llama-cpp.h`、`common/*.h`、`ggml/include/*.h`)
   来自 `llama.cpp` 源码树(`/home/mi/AndroidStudioProjects/Gemma/LLAMACPP/llama.cpp`)。
-- 库来自其 `build-android/bin/`(Vulkan 已编入)。
-- `app/src/main/cpp/CMakeLists.txt` 里的 `LLAMA_SRC` 指向该源码树;`jniLibs/` 存放预编译 `.so`。
+- 库来自其 `build-android-vulkan/bin/`(三后端统一构建:CPU/OpenMP + Vulkan + OpenCL)。
+- `app/src/main/cpp/CMakeLists.txt` 里的 `LLAMA_SRC` 指向该源码树;`jniLibs/` 只存放
+  `libggml-opencl.so` / `libomp.so`,其余预编译 `.so` 由 AGP 从 CMake 链接路径打包。
 
 
-![alt text](Screenshot_2026-12-15-16-54-51-935_com.lamma.vulkan.jpg)
+<img src="eluma-0.png" width="40%" /> <img src="eluma-1.png" width="40%" />
