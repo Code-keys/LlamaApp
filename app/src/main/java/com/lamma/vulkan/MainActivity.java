@@ -6,9 +6,12 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.view.View;
+import android.content.SharedPreferences;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.RadioGroup;
+import android.widget.Switch;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -114,6 +117,16 @@ public class MainActivity extends AppCompatActivity {
         adapter = new MessageAdapter(messages);
         messagesRv.setAdapter(adapter);
 
+        // Expose the engine to other apps as a local Claude-style HTTP API.
+        setupApiSettings();
+        startApiService();
+
+        // First line of the status panel: engine state; API traffic goes into the history.
+        final TextView stateTv = findViewById(R.id.engine_state);
+        InferenceEngine.getInstance().setStateListener(st -> runOnUiThread(() -> showEngineState(stateTv, st)));
+        showEngineState(stateTv, InferenceEngine.getInstance().getState());
+        ClaudeApiServer.setLogListener(line -> postStatus(line, false));
+
         // Initialize the llama.cpp backend (Vulkan registers itself).
         io.execute(() -> {
             String initinfo = InferenceEngine.getInstance().initialize();
@@ -158,12 +171,19 @@ public class MainActivity extends AppCompatActivity {
 
     /** Record a timestamped status entry; updates "Latest" and the scrolling history. */
     private void postStatus(String msg) {
+        postStatus(msg, true);
+    }
+
+    /** @param updateLatest false = append to the history only (used for API traffic). */
+    private void postStatus(String msg, boolean updateLatest) {
         runOnUiThread(() -> {
             String entry = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date())
                     + "  " + msg;
             statusHistory.add(entry);
 
-            statusLatestTv.setText(msg);
+            if (updateLatest) {
+                statusLatestTv.setText(msg);
+            }
 
             StringBuilder sb = new StringBuilder();
             for (String s : statusHistory) {
@@ -199,6 +219,77 @@ public class MainActivity extends AppCompatActivity {
             currentModelPath = outFile.getAbsolutePath();
             loadModel(currentModelPath);
         });
+    }
+
+    private void showEngineState(TextView tv, String state) {
+        int color;
+        switch (state) {
+            case "running": color = 0xFFE67E22; break;   // orange
+            case "prepared": color = 0xFF2E9E4F; break;  // green
+            case "loading": color = 0xFF2F7DD1; break;   // blue
+            default: color = 0xFF888888;                 // grey
+        }
+        tv.setText("● Engine: " + state);
+        tv.setTextColor(color);
+    }
+
+    private void startApiService() {
+        try {
+            ApiServerService.start(this);
+        } catch (RuntimeException e) {
+            android.util.Log.w("LammaVulkan", "API service not started", e);
+        }
+    }
+
+    /** Bind the "API server" section of the settings panel to SharedPreferences "api". */
+    private void setupApiSettings() {
+        final SharedPreferences prefs = getSharedPreferences(ApiServerService.PREFS, MODE_PRIVATE);
+        final Switch enabledSw = findViewById(R.id.api_enabled);
+        final Switch requireSw = findViewById(R.id.api_require_key);
+        final EditText portEt = findViewById(R.id.api_port);
+        final EditText keyEt = findViewById(R.id.api_key);
+        final TextView urlTv = findViewById(R.id.api_url);
+
+        enabledSw.setChecked(prefs.getBoolean("enabled", true));
+        requireSw.setChecked(prefs.getBoolean("require_key", true));
+        portEt.setText(String.valueOf(prefs.getInt("port", ApiServerService.DEFAULT_PORT)));
+        keyEt.setText(prefs.getString("api_key", ApiServerService.DEFAULT_API_KEY));
+        keyEt.setEnabled(requireSw.isChecked());
+        requireSw.setOnCheckedChangeListener((b, on) -> keyEt.setEnabled(on));
+        refreshApiUrl(urlTv, prefs);
+
+        ((Button) findViewById(R.id.api_apply)).setOnClickListener(v -> {
+            int port;
+            try {
+                port = Integer.parseInt(portEt.getText().toString().trim());
+            } catch (NumberFormatException e) {
+                port = -1;
+            }
+            if (port < 1024 || port > 65535) {
+                Toast.makeText(this, "Port must be 1024-65535", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            prefs.edit()
+                    .putBoolean("enabled", enabledSw.isChecked())
+                    .putBoolean("require_key", requireSw.isChecked())
+                    .putInt("port", port)
+                    .putString("api_key", keyEt.getText().toString().trim())
+                    .apply();
+            startApiService();
+            refreshApiUrl(urlTv, prefs);
+            Toast.makeText(this, enabledSw.isChecked() ? "API server restarted" : "API server stopped",
+                    Toast.LENGTH_SHORT).show();
+        });
+    }
+
+    private void refreshApiUrl(TextView tv, SharedPreferences prefs) {
+        if (!prefs.getBoolean("enabled", true)) {
+            tv.setText("API server is off");
+            return;
+        }
+        boolean auth = prefs.getBoolean("require_key", true) && !prefs.getString("api_key", "").isEmpty();
+        tv.setText("http://127.0.0.1:" + prefs.getInt("port", ApiServerService.DEFAULT_PORT)
+                + (auth ? "  (key required)" : "  (no key check)"));
     }
 
 	private void loadModel(String path) {
@@ -333,6 +424,8 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        ClaudeApiServer.setLogListener(null);
+        InferenceEngine.getInstance().setStateListener(null);
         InferenceEngine.getInstance().cleanup();
         super.onDestroy();
     }

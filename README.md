@@ -28,6 +28,11 @@
 > cmake --build build-android-vulkan --config Release -j32
 ```
 
+## 本机 HTTP API
+
+APP 内置 Claude Messages 格式的本机 HTTP 服务(`127.0.0.1:8787`,密钥/端口可在 ✔ 设置面板配置,密钥可空),
+供同设备其他 APP 调用。端点、示例、错误码与限制见 [API.md](API.md)。
+
 ## 环境要求
 
 | 项 | 值 |

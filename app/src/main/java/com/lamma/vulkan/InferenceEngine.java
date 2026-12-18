@@ -1,6 +1,8 @@
 package com.lamma.vulkan;
 
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.concurrent.Executors;
 
 /**
@@ -94,7 +96,53 @@ public final class InferenceEngine {
 
     /** Load a GGUF model on the given backend ("cpu" | "vulkan" | "opencl"). Returns true on success. */
     public boolean loadModel(String path, String backend) {
-        return nativeLoadModel(path, backend) == 0;
+        modelLoaded = false;
+        loading = true;
+        notifyState();
+        try {
+            modelLoaded = nativeLoadModel(path, backend) == 0;
+        } finally {
+            loading = false;
+            notifyState();
+        }
+        return modelLoaded;
+    }
+
+    private volatile boolean modelLoaded;
+    private volatile boolean loading;
+    private final AtomicInteger running = new AtomicInteger();
+    private volatile Consumer<String> stateListener;
+
+    /** Engine state: "no model" | "loading" | "running" | "prepared". */
+    public String getState() {
+        if (loading) return "loading";
+        if (running.get() > 0) return "running";
+        return modelLoaded ? "prepared" : "no model";
+    }
+
+    /** Called (on any thread) whenever {@link #getState()} may have changed. Pass null to remove. */
+    public void setStateListener(Consumer<String> l) {
+        stateListener = l;
+    }
+
+    private void notifyState() {
+        Consumer<String> l = stateListener;
+        if (l != null) l.accept(getState());
+    }
+
+    private void beginRun() {
+        running.incrementAndGet();
+        notifyState();
+    }
+
+    private void endRun() {
+        running.decrementAndGet();
+        notifyState();
+    }
+
+    /** True once a model has been loaded successfully (and not being reloaded). */
+    public boolean isModelLoaded() {
+        return modelLoaded;
     }
 
     /**
@@ -103,6 +151,7 @@ public final class InferenceEngine {
      */
     public void sendUserPrompt(String message, int nPredict, TokenListener listener) {
         executor.execute(() -> {
+            beginRun();
             try {
                 if (nativeProcessUserPrompt(message, nPredict) != 0) {
                     listener.onComplete(0);
@@ -122,6 +171,8 @@ public final class InferenceEngine {
                 listener.onComplete(tokens);
             } catch (Throwable t) {
                 listener.onError(t);
+            } finally {
+                endRun();
             }
         });
     }
@@ -133,6 +184,7 @@ public final class InferenceEngine {
      */
     public void generateReply(String message, int nPredict, ReplyListener listener) {
         executor.execute(() -> {
+            beginRun();
             try {
                 String reply = nativeGenerateFull(message, nPredict);
                 if (reply == null) {
@@ -142,6 +194,8 @@ public final class InferenceEngine {
                 listener.onComplete(reply);
             } catch (Throwable t) {
                 listener.onError(t);
+            } finally {
+                endRun();
             }
         });
     }

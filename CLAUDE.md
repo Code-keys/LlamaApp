@@ -26,6 +26,8 @@ adb shell am start -n com.lamma.vulkan/.MainActivity
 
 ## 架构(三层,自上而下)
 
+- **本机 HTTP API**:`ApiServerService`(前台服务)托管 `ClaudeApiServer`(纯 Java `ServerSocket`,仅监听 `127.0.0.1`,默认端口 8787),提供 Anthropic Messages API 兼容接口(`/health`、`/v1/models`、`/v1/messages` 含 SSE、`/v1/messages/count_tokens`),直接调用 `InferenceEngine`。配置存 SharedPreferences `api`(`enabled`/`port`/`require_key`/`api_key`),在设置面板 API server 区域修改;key 为空或 `require_key=false` 即不校验。`MainActivity.onCreate` 启动该服务(Android 12+ 后台不能启动前台服务,故依赖 Activity)。引擎只有一个共享会话,API 每次只取最后一条 user 消息(+system),请求串行。接口文档见 `API.md`。
+- **引擎状态 & 状态面板**:`InferenceEngine.getState()` 返回 `no model|loading|prepared|running`(`running` 计数覆盖聊天与 API 两条路径),经 `setStateListener` 显示在状态面板首行;`ClaudeApiServer.setLogListener` 把 API 的 prompt/回复推进状态历史,只进 History、不更新 Latest(`postStatus(msg, false)`)。
 - **Java UI 层**(`app/src/main/java/com/lamma/vulkan/`):`MainActivity`(聊天界面 + GGUF 模型选择器,模型拷入应用私有目录;顶栏 `≡ | eLuma | ✔` —— `≡` 打开状态面板(最新信息 + 带时间戳的历史),`✔` 打开设置面板(backend 单选 cpu/vulkan/opencl + max tokens,切换 backend 会重新加载模型);发送/选模型为圆形图标按钮,➕ 选模型 / ⬆ 发送)、`InferenceEngine`(JNI 包装 + 后台流式 executor)、`MessageAdapter`/`Message`(聊天气泡)。
 - **JNI 桥**(`app/src/main/cpp/lamma_vulkan_jni.cpp`,改编自 llama.cpp 的 `ai_chat.cpp`):导出符号为 `Java_com_lamma_vulkan_InferenceEngine_*`,编译产物为 `liblamma-app.so`。流式 API 分两步:`nativeProcessUserPrompt(input)` 格式化/分词/预填充(prefill),之后 `nativeGenerateNextToken()` 逐段返回 token(null = 结束);`nativeGenerateFull()` 为一次性生成版本。`nativeInit()` 返回已注册 ggml 设备列表(OpenCL 未注册时的诊断信息)。消息格式化手写复刻 `common_chat_format_single` 的增量 diff 逻辑,但改调 `common_chat_templates_apply` 并置 `enable_thinking = false`(快速模式,不出 reasoning 块)。生成结束后 `onComplete(generatedTokens)` 带回 token 数,UI 在回复气泡尾部追加 `⏱ 耗时 · tokens · tok/s · backend` 性能统计。
 - **预编译 llama.cpp 库**(`libllama.so`、`libllama-common.so`、`libggml*.so`,三后端统一构建):在别处编译好直接链接 —— 本仓库从不编译 llama.cpp 本体。
@@ -50,6 +52,7 @@ JNI 关键状态机(全部为 `lamma_vulkan_jni.cpp` 中的静态全局):
 
 ## 约定
 
+- API 服务保持零第三方依赖(只用 `org.json` 与 JDK/Android 自带类);新增或修改端点改 `ClaudeApiServer.route`,并同步 `API.md`。
 - 源码 Java 1.8 级别,Groovy Gradle DSL —— 全程无 Kotlin。
 - JNI 导出符号只依赖类名/方法名(`com.lamma.vulkan.InferenceEngine`);重命名该类需同步修改 JNI 符号名。
 - README.md 为中文编写,等同于本工程的构建文档(BUILD.md)—— 构建相关改动请同步更新它。

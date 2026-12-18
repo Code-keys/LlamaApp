@@ -127,6 +127,16 @@
             android:textColor="#333333" />
 
         <TextView
+            android:id="@+id/engine_state"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:textColor="#888888"
+            android:text="Engine: no model" />
+
+        <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -170,18 +180,22 @@
     </LinearLayout>
 
     <!-- Settings panel: backend / parameters. Toggled by the ✔ button. -->
-    <LinearLayout
+    <ScrollView
         android:id="@+id/settings_panel"
         android:layout_width="280dp"
         android:layout_height="wrap_content"
         android:layout_gravity="top|end"
         android:layout_marginTop="56dp"
         android:layout_marginEnd="12dp"
-        android:orientation="vertical"
         android:background="@drawable/bg_panel"
         android:elevation="8dp"
         android:padding="16dp"
         android:visibility="gone">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
 
         <TextView
             android:layout_width="wrap_content"
@@ -249,14 +263,97 @@
             android:maxLines="1"
             android:text="1024" />
 
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="14dp"
+            android:background="#E5E5E5" />
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:text="More parameters coming soon…"
+            android:text="API server (Claude format)"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:textColor="#333333" />
+
+        <Switch
+            android:id="@+id/api_enabled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textSize="13sp"
+            android:checked="true"
+            android:text="Enable" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Port (1024-65535)"
+            android:textSize="12sp"
+            android:textColor="#888888" />
+
+        <EditText
+            android:id="@+id/api_port"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_input"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="8dp"
+            android:textSize="13sp"
+            android:inputType="number"
+            android:maxLines="1"
+            android:text="8787" />
+
+        <Switch
+            android:id="@+id/api_require_key"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:textSize="13sp"
+            android:checked="true"
+            android:text="Require ANTHROPIC_API_KEY" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="API key (empty = no check)"
+            android:textSize="12sp"
+            android:textColor="#888888" />
+
+        <EditText
+            android:id="@+id/api_key"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_input"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="8dp"
+            android:textSize="13sp"
+            android:inputType="text"
+            android:maxLines="1"
+            android:hint="sk-eluma-local" />
+
+        <Button
+            android:id="@+id/api_apply"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Apply" />
+
+        <TextView
+            android:id="@+id/api_url"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
             android:textSize="11sp"
-            android:textColor="#BBBBBB" />
+            android:textColor="#888888"
+            android:textIsSelectable="true" />
 
     </LinearLayout>
+
+    </ScrollView>
 
 </FrameLayout>
