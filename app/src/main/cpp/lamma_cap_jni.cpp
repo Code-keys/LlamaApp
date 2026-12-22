@@ -1,7 +1,8 @@
 // JNI bridge for LammaAppVulkan.
 //
 // Adapted from examples/llama.android/lib/src/main/cpp/ai_chat.cpp to drive the
-// prebuilt (Vulkan-enabled) libllama.so / libllama-common.so via the C++ common API.
+// prebuilt (Hexagon HTP / OpenCL-enabled) libllama.so / libllama-common.so via
+// the C++ common API.
 //
 // Two ways to generate ("static chat format, process input -> chat output"):
 //   Streaming:  nativeProcessUserPrompt(input)  -> preprocess / "process输入" (prefill)
@@ -13,6 +14,7 @@
 #include <jni.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -40,10 +42,10 @@ constexpr int   DEFAULT_CONTEXT_SIZE = 8192;
 constexpr int   OVERFLOW_HEADROOM    = 4;
 constexpr int   BATCH_SIZE           = 512;
 constexpr float DEFAULT_SAMPLER_TEMP = 0.7f;
-// GPU inference (Vulkan or OpenCL): offload all layers.
-constexpr int   N_GPU_LAYERS         = 99;
+// GPU inference (Hexagon HTP or OpenCL): offload all layers.
+constexpr int   N_GPU_LAYERS         = 999;
 
-// Backend selected at model-load time: "cpu" | "vulkan" | "opencl".
+// Backend selected at model-load time: "cpu" | "htp" | "opencl".
 static std::string g_backend = "cpu";
 
 // Serializes all JNI entry points. Inference streams from the Java `executor`
@@ -52,8 +54,8 @@ static std::string g_backend = "cpu";
 // current_position from the KV cache ("inconsistent sequence positions").
 static std::mutex g_mutex;
 
-// Find the GPU device belonging to a specific backend ("vulkan" / "opencl").
-// ggml device names: "Vulkan0", "GPUOpenCL", "CPU", ...
+// Find the GPU device belonging to a specific backend ("htp" / "opencl").
+// ggml device names: "HTP0", "GPUOpenCL", "CPU", ...
 static ggml_backend_dev_t find_gpu_device(const std::string & backend) {
     for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
@@ -66,7 +68,7 @@ static ggml_backend_dev_t find_gpu_device(const std::string & backend) {
         if (type != GGML_BACKEND_DEVICE_TYPE_GPU && type != GGML_BACKEND_DEVICE_TYPE_IGPU) {
             continue;
         }
-        if (backend == "vulkan" && name.find("Vulkan") != std::string::npos) return dev;
+        if (backend == "htp"    && name.find("HTP") != std::string::npos)    return dev;
         if (backend == "opencl" && name.find("OpenCL") != std::string::npos) return dev;
     }
     return nullptr;
@@ -303,7 +305,7 @@ static bool generate_next_token_chunk(std::string & chunk) {
 }
 
 // ---------------------------------------------------------------------------
-// JNI exports  (class com.lamma.vulkan.InferenceEngine)
+// JNI exports  (class com.lamma.cap.InferenceEngine)
 // ---------------------------------------------------------------------------
 
 static void jni_log_callback(enum ggml_log_level level, const char * text, void *) {
@@ -319,19 +321,26 @@ static void jni_log_callback(enum ggml_log_level level, const char * text, void 
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_lamma_vulkan_InferenceEngine_nativeInit(JNIEnv *env, jobject) {
+Java_com_lamma_cap_InferenceEngine_nativeInit(JNIEnv *env, jobject) {
     llama_log_set(jni_log_callback, nullptr);
 
-    // Register statically-linked backends (Vulkan registers itself when
-    // libggml-vulkan.so loads; ggml_backend_load_all is a harmless safety net).
+    // Hexagon HTP: keep CPU-assigned weights in regular CPU memory instead of
+    // FastRPC shared host buffers. Large models (e.g. 5 GB) mapped into the
+    // CDSP IOVA space can exhaust it on older drivers/firmware and crash the
+    // device (see docs/backend/snapdragon/README.md, GGML_HEXAGON_HOSTBUF).
+    // Must be set before the backend registry initializes.
+    setenv("GGML_HEXAGON_HOSTBUF", "0", 1);
+
+    // Register statically-linked backends (Hexagon HTP and OpenCL register
+    // themselves when their .so loads; ggml_backend_load_all is a safety net).
     ggml_backend_load_all();
     llama_backend_init();
 
     std::string INFOS = "";
 
-    // Diagnostic: list every registered backend device. If "GPUOpenCL" is
-    // missing here, libggml-opencl.so was not packaged into the APK (or its
-    // libOpenCL.so dependency failed to resolve) and OpenCL selection will
+    // Diagnostic: list every registered backend device. If "GPUOpenCL" or
+    // "HTP0" is missing here, the corresponding .so was not packaged into the
+    // APK (or a dependency failed to resolve) and that selection will
     // silently fall back to CPU in nativeLoadModel.
     const size_t n_dev = ggml_backend_dev_count();
     for (size_t i = 0; i < n_dev; i++) {
@@ -339,6 +348,10 @@ Java_com_lamma_vulkan_InferenceEngine_nativeInit(JNIEnv *env, jobject) {
         LOGi("Registered device [%zu]: %s (type=%d)", i,
              ggml_backend_dev_name(dev), (int) ggml_backend_dev_type(dev));
         INFOS += ggml_backend_dev_name(dev);    INFOS += "\t";
+    }
+    if (find_gpu_device("htp") == nullptr) {
+        LOGw("Hexagon HTP backend not registered - is libggml-hexagon.so + libggml-htp-v*.so in the APK?");
+        INFOS += "HTP backend not registered - check libggml-hexagon.so + libggml-htp-v*.so; ";
     }
     if (find_gpu_device("opencl") == nullptr) {
         LOGw("OpenCL backend not registered - is libggml-opencl.so in the APK?");
@@ -349,7 +362,7 @@ Java_com_lamma_vulkan_InferenceEngine_nativeInit(JNIEnv *env, jobject) {
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_lamma_vulkan_InferenceEngine_nativeLoadModel(JNIEnv *env, jobject,
+Java_com_lamma_cap_InferenceEngine_nativeLoadModel(JNIEnv *env, jobject,
                                                       jstring jpath, jstring jbackend) {
     std::lock_guard<std::mutex> lock(g_mutex);
     const char * path = env->GetStringUTFChars(jpath, nullptr);
@@ -443,7 +456,7 @@ Java_com_lamma_vulkan_InferenceEngine_nativeLoadModel(JNIEnv *env, jobject,
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_lamma_vulkan_InferenceEngine_nativeProcessUserPrompt(JNIEnv *env, jobject,
+Java_com_lamma_cap_InferenceEngine_nativeProcessUserPrompt(JNIEnv *env, jobject,
                                                               jstring jmsg, jint n_predict) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_context) return 1;
@@ -456,7 +469,7 @@ Java_com_lamma_vulkan_InferenceEngine_nativeProcessUserPrompt(JNIEnv *env, jobje
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_lamma_vulkan_InferenceEngine_nativeGenerateNextToken(JNIEnv *env, jobject) {
+Java_com_lamma_cap_InferenceEngine_nativeGenerateNextToken(JNIEnv *env, jobject) {
     std::lock_guard<std::mutex> lock(g_mutex);
     std::string chunk;
     if (!generate_next_token_chunk(chunk)) {
@@ -468,7 +481,7 @@ Java_com_lamma_vulkan_InferenceEngine_nativeGenerateNextToken(JNIEnv *env, jobje
 // One-shot generation ("直接使用所有的输出"): process the prompt then run the
 // whole decode loop here and return the complete assistant reply at once.
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_lamma_vulkan_InferenceEngine_nativeGenerateFull(JNIEnv *env, jobject,
+Java_com_lamma_cap_InferenceEngine_nativeGenerateFull(JNIEnv *env, jobject,
                                                          jstring jmsg, jint n_predict) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_context) return nullptr;
@@ -491,7 +504,7 @@ Java_com_lamma_vulkan_InferenceEngine_nativeGenerateFull(JNIEnv *env, jobject,
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_lamma_vulkan_InferenceEngine_nativeSystemInfo(JNIEnv *env, jobject) {
+Java_com_lamma_cap_InferenceEngine_nativeSystemInfo(JNIEnv *env, jobject) {
     std::ostringstream os;
     os << "llama " << llama_version() << " | backend=" << g_backend
        << " (n_gpu_layers=" << (g_backend == "cpu" ? 0 : N_GPU_LAYERS) << ")";
@@ -499,7 +512,7 @@ Java_com_lamma_vulkan_InferenceEngine_nativeSystemInfo(JNIEnv *env, jobject) {
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_lamma_vulkan_InferenceEngine_nativeCleanup(JNIEnv *, jobject) {
+Java_com_lamma_cap_InferenceEngine_nativeCleanup(JNIEnv *, jobject) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_sampler)   { common_sampler_free(g_sampler); g_sampler = nullptr; }
     if (g_context)   { llama_free(g_context); g_context = nullptr; }

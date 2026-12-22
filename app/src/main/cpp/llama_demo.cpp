@@ -1,6 +1,6 @@
 // llama_demo — llama.cpp inference demo for Android (arm64).
 //
-// Built as a standalone executable against the prebuilt Vulkan-enabled
+// Built as a standalone executable against the prebuilt HTP-enabled
 // libllama.so / libggml*.so in ../jniLibs/arm64-v8a (see CMakeLists.txt).
 // Push the executable + the .so files to the device and run:
 //
@@ -51,7 +51,7 @@ static int decode_tokens(const struct llama_context * ctx, llama_batch_ext * bat
 }
 
 static void print_usage(int, char ** argv) {
-    printf("\nllama.cpp inference demo (Vulkan)\n");
+    printf("\nllama.cpp inference demo (HTP)\n");
     printf("\nexample usage:\n");
     printf("\n    %s -m model.gguf [-p prompt] [-n n_predict] [-ngl n_gpu_layers]\n", argv[0]);
     printf("                  [-t n_threads] [-c n_ctx] [--temp T] [--top-p P] [-i]\n");

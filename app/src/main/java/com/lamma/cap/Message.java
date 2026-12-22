@@ -1,4 +1,4 @@
-package com.lamma.vulkan;
+package com.lamma.cap;
 
 /** A single chat message. */
 public class Message {

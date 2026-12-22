@@ -228,11 +228,11 @@
                 android:text="CPU" />
 
             <RadioButton
-                android:id="@+id/backend_vulkan"
+                android:id="@+id/backend_htp"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:textSize="13sp"
-                android:text="Vulkan" />
+                android:text="HTP0" />
 
             <RadioButton
                 android:id="@+id/backend_opencl"

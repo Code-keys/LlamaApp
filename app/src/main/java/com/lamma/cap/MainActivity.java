@@ -1,11 +1,11 @@
-package com.lamma.vulkan;
+package com.lamma.cap;
 
-import android.annotation.SuppressLint;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.view.View;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.widget.Button;
 import android.widget.EditText;
@@ -18,7 +18,6 @@ import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -40,7 +39,7 @@ import java.util.concurrent.Executors;
 /**
  * A minimal CPU-inference llama.cpp chat app (pure Java).
  *
- * Flow: pick a GGUF -> (copy to app storage + load on Vulkan GPU) ->
+ * Flow: pick a GGUF -> (copy to app storage + load on HTP / GPU) ->
  * type a message -> "process输入" -> show the complete reply in the chat list at once.
  *
  * Top bar: ≡ opens the status panel (latest + history), eLuma title,
@@ -99,7 +98,7 @@ public class MainActivity extends AppCompatActivity {
                 togglePanel(settingsPanel, /* pivotRight= */ true));
 
         backendGroup.setOnCheckedChangeListener((group, checkedId) -> {
-            String backend = checkedId == R.id.backend_vulkan ? "vulkan"
+            String backend = checkedId == R.id.backend_htp ? "htp"
                     : checkedId == R.id.backend_opencl ? "opencl" : "cpu";
             if (backend.equals(selectedBackend)) {
                 return;
@@ -127,7 +126,7 @@ public class MainActivity extends AppCompatActivity {
         showEngineState(stateTv, InferenceEngine.getInstance().getState());
         ClaudeApiServer.setLogListener(line -> postStatus(line, false));
 
-        // Initialize the llama.cpp backend (Vulkan registers itself).
+        // Initialize the llama.cpp backend (HTP / OpenCL register themselves).
         io.execute(() -> {
             String initinfo = InferenceEngine.getInstance().initialize();
             postStatus("Backend: " + initinfo + "\nPick a GGUF model to begin.");
@@ -143,6 +142,24 @@ public class MainActivity extends AppCompatActivity {
                 openModel.launch(new String[]{"*/*"});
             }
         });
+
+        // Automation hook: load a model directly, bypassing the SAF picker.
+        //   adb shell am start -n com.lamma.vulkan/.MainActivity \
+        //       -e modelPath /sdcard/model.gguf -e backend htp
+        // (backend: "cpu" | "htp" | "opencl", default "htp")
+        Intent hookIntent = getIntent();
+        String hookModel = hookIntent != null ? hookIntent.getStringExtra("modelPath") : null;
+        if (hookModel != null) {
+            String hookBackend = hookIntent.getStringExtra("backend");
+            if (hookBackend == null || hookBackend.isEmpty()) {
+                hookBackend = "htp";
+            }
+            selectedBackend = hookBackend;
+            backendGroup.check(hookBackend.equals("htp") ? R.id.backend_htp
+                    : hookBackend.equals("opencl") ? R.id.backend_opencl : R.id.backend_cpu);
+            currentModelPath = hookModel;
+            loadModel(hookModel);
+        }
     }
 
     /**

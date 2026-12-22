@@ -1,4 +1,4 @@
-package com.lamma.vulkan;
+package com.lamma.cap;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -7,7 +7,7 @@ import java.util.concurrent.Executors;
 
 /**
  * Java wrapper around the JNI bridge (lamma_vulkan_jni.cpp) that drives the
- * prebuilt, Vulkan-enabled libllama.so / libllama-common.so.
+ * prebuilt, HTP-enabled libllama.so / libllama-common.so.
  *
  * Two ways to generate (plain Java, no Kotlin):
  *   loadModel(path)                        -> load the GGUF (CPU inference, no GPU offload)
@@ -26,7 +26,7 @@ public final class InferenceEngine {
 //        System.loadLibrary("ggml-cpu");
 //        // GPU backends: register their devices with ggml. The active one is
 //        // chosen at model-load time (see lamma_vulkan_jni.cpp nativeLoadModel).
-//        System.loadLibrary("ggml-vulkan");
+//        System.loadLibrary("ggml-hexagon");
 //        System.loadLibrary("ggml-opencl");
 //        System.loadLibrary("llama-common");
 //        System.loadLibrary("llama");
@@ -94,7 +94,7 @@ public final class InferenceEngine {
         }
     }
 
-    /** Load a GGUF model on the given backend ("cpu" | "vulkan" | "opencl"). Returns true on success. */
+    /** Load a GGUF model on the given backend ("cpu" | "htp" | "opencl"). Returns true on success. */
     public boolean loadModel(String path, String backend) {
         modelLoaded = false;
         loading = true;

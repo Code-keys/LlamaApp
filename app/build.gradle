@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace 'com.lamma.vulkan'
+    namespace 'com.lamma.cap'
     compileSdk 34
 
     defaultConfig {
-        applicationId 'com.lamma.vulkan'
+        applicationId 'com.lamma.cap'
         minSdk 28
         targetSdk 34
         versionCode 1
@@ -21,7 +21,7 @@ android {
             cmake {
                 arguments '-DCMAKE_BUILD_TYPE=Release',
                           '-DANDROID_STL=c++_static',
-                          '-DANDROID_PLATFORM=android-28'
+                          '-DANDROID_PLATFORM=android-34'
             }
         }
     }
@@ -32,14 +32,23 @@ android {
     }
 
     buildToolsVersion '34.0.0'
-    // SDK NDK (matches the reference project). The prebuilt libllama.so are r26-family,
-    // which shares the same LLVM 17 / libc++ C++ ABI, so linking is safe.
-    ndkVersion '26.1.10909125'
+    // NDK r29 matches the prebuilt llama.cpp libs from the Snapdragon toolchain
+    // build (same versioned-libc symbol set, e.g. pthread_cond_clockwait@LIBC_R).
+    ndkVersion '29.0.14206865'
 
     externalNativeBuild {
         cmake {
             path file('src/main/cpp/CMakeLists.txt')
             version '3.22.1'
+        }
+    }
+
+    packagingOptions {
+        // Extract native libs to real files in nativeLibraryDir: the Hexagon
+        // backend dlopens the HTP skel (libggml-htp-v*.so) from disk via
+        // FastRPC, which cannot read libs straight out of the APK zip.
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
 }

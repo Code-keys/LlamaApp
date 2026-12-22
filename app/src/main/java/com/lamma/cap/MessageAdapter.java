@@ -1,4 +1,4 @@
-package com.lamma.vulkan;
+package com.lamma.cap;
 
 import android.view.LayoutInflater;
 import android.view.View;
