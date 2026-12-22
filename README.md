@@ -1,4 +1,4 @@
-# eLuma:  LammaApp of Gemma E4B + 编译指令
+# eLuma:  LammaApp + 编译指令
 
 基于 `libllama.so` + 关键头文件构建的 Android 聊天 APP(纯 Java + JNI),支持
 **CPU / HTP(Hexagon NPU)/ OpenCL** 三种 backend,设置面板运行时可切换。
@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | GEMMA4 |   CPU  | 1.6 ~ 1.9 |
 | GEMMA4 | OpenCL | 6.5 ~ 8.1 |
-| GEMMA4 | HTP    | 待测 |
+| GEMMA4 | HTP    | 10. ~ 20. |
 
 
 # Llamacpp official build
